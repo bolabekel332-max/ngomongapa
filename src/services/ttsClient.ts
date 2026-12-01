@@ -35,7 +35,18 @@ interface CachedChunkAudio {
   mimeType: string;
 }
 
+const MAX_CHUNK_CACHE_SIZE = 40;
 const chunkMemoryCache = new Map<string, CachedChunkAudio>();
+
+function setChunkMemoryCache(key: string, value: CachedChunkAudio): void {
+  if (!chunkMemoryCache.has(key) && chunkMemoryCache.size >= MAX_CHUNK_CACHE_SIZE) {
+    const oldestKey = chunkMemoryCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      chunkMemoryCache.delete(oldestKey);
+    }
+  }
+  chunkMemoryCache.set(key, value);
+}
 
 function hashChunkKey(
   voiceName: string,
@@ -132,7 +143,7 @@ export async function generateDialogueLineAudio(
       voiceName: actor.baseVoice,
       signal,
     });
-    chunkMemoryCache.set(cacheKey, res);
+    setChunkMemoryCache(cacheKey, res);
     chunkResults.push(res);
   }
 
@@ -153,6 +164,24 @@ export async function generateDialogueLineAudio(
     sampleRate: primaryRate,
     mimeType: primaryMime,
   };
+}
+
+/**
+ * Menghapus entri cache chunk memori untuk satu baris tertentu saat pengguna memilih "Buat ulang".
+ */
+export function clearChunkCacheForLine(
+  line: DialogueLine,
+  actor: ActorProfile
+): void {
+  const { translatedScript, directorBlock } = buildDirectorPromptParts(
+    line,
+    actor
+  );
+  const chunks = splitScriptForLimits(translatedScript, directorBlock);
+  for (const chunkText of chunks) {
+    const cacheKey = hashChunkKey(actor.baseVoice, directorBlock, chunkText);
+    chunkMemoryCache.delete(cacheKey);
+  }
 }
 
 /**

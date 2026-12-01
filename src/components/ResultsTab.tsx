@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Download,
@@ -22,6 +22,8 @@ interface ResultsTabProps {
   mixedResult: MixedResult | null;
   isMixing: boolean;
   mixError: string | null;
+  normalizeVolume: boolean;
+  onToggleNormalizeVolume: (next: boolean) => void;
   onRemix: () => void;
   onGoToEditor: () => void;
 }
@@ -47,6 +49,8 @@ export function ResultsTab({
   mixedResult,
   isMixing,
   mixError,
+  normalizeVolume,
+  onToggleNormalizeVolume,
   onRemix,
   onGoToEditor,
 }: ResultsTabProps) {
@@ -54,6 +58,18 @@ export function ResultsTab({
   const [testLoadingKey, setTestLoadingKey] = useState<string | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<DiagnosticResult[]>([]);
+  const testResultsRef = useRef<DiagnosticResult[]>([]);
+  testResultsRef.current = testResults;
+
+  useEffect(() => {
+    return () => {
+      for (const item of testResultsRef.current) {
+        if (item.audioUrl.startsWith("blob:")) {
+          URL.revokeObjectURL(item.audioUrl);
+        }
+      }
+    };
+  }, []);
 
   const readyEntries = lines
     .map((line, idx) => ({ line, lineNumber: idx + 1 }))
@@ -97,14 +113,24 @@ export function ResultsTab({
         transcript,
         voiceName: "Kore",
       });
-      setTestResults((prev) => [
-        {
-          id: `${key}-${Date.now()}`,
-          label,
-          ...res,
-        },
-        ...prev.filter((item) => !item.id.startsWith(`${key}-`)),
-      ]);
+      setTestResults((prev) => {
+        for (const oldItem of prev) {
+          if (
+            oldItem.id.startsWith(`${key}-`) &&
+            oldItem.audioUrl.startsWith("blob:")
+          ) {
+            URL.revokeObjectURL(oldItem.audioUrl);
+          }
+        }
+        return [
+          {
+            id: `${key}-${Date.now()}`,
+            label,
+            ...res,
+          },
+          ...prev.filter((item) => !item.id.startsWith(`${key}-`)),
+        ];
+      });
     } catch (err) {
       setTestError(
         err instanceof Error ? err.message : "Gagal menjalankan uji suara."
@@ -112,6 +138,21 @@ export function ResultsTab({
     } finally {
       setTestLoadingKey(null);
     }
+  };
+
+  const handleToggleTestMode = () => {
+    setTestModeOpen((wasOpen) => {
+      if (wasOpen) {
+        for (const item of testResultsRef.current) {
+          if (item.audioUrl.startsWith("blob:")) {
+            URL.revokeObjectURL(item.audioUrl);
+          }
+        }
+        setTestResults([]);
+        setTestError(null);
+      }
+      return !wasOpen;
+    });
   };
 
   return (
@@ -162,7 +203,17 @@ export function ResultsTab({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={normalizeVolume}
+                onChange={(e) => onToggleNormalizeVolume(e.target.checked)}
+                className="h-4 w-4 rounded border-white/20 bg-[#0C0D10] accent-[#E5A93C]"
+              />
+              <span>Samakan volume antar baris</span>
+            </label>
+
             <button
               type="button"
               disabled={readyEntries.length === 0 || isMixing}
@@ -344,7 +395,7 @@ export function ResultsTab({
         <div className="flex justify-end">
           <button
             type="button"
-            onClick={() => setTestModeOpen((v) => !v)}
+            onClick={handleToggleTestMode}
             className="inline-flex items-center gap-1.5 text-[11px] text-[#6B7280] hover:text-[#9CA3AF] transition-colors"
           >
             <FlaskConical className="w-3.5 h-3.5" />

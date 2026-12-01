@@ -13,6 +13,7 @@ import {
 } from "./data/presets";
 import {
   TtsApiError,
+  clearChunkCacheForLine,
   generateDialogueLineAudio,
   generateVoicePreviewAudio,
 } from "./services/ttsClient";
@@ -239,9 +240,20 @@ function loadInitialScriptState(): {
           : { ...DEFAULT_SPEAKER_MAP };
 
       if (restoredLines.length > 0) {
+        const usedKeys = new Set(
+          restoredLines
+            .map((l) => normalizeSpeakerKey(l.speakerName))
+            .filter(Boolean)
+        );
+        const filteredMap: Record<string, string> = {};
+        for (const [k, v] of Object.entries(restoredMap)) {
+          if (usedKeys.has(k) || k in DEFAULT_SPEAKER_MAP) {
+            filteredMap[k] = v;
+          }
+        }
         return {
           lines: restoredLines,
-          speakerActorMap: restoredMap,
+          speakerActorMap: filteredMap,
         };
       }
     }
@@ -261,8 +273,26 @@ function revokeLineUrl(url?: string) {
   }
 }
 
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export default function App() {
-  const initialScript = useRef(loadInitialScriptState());
+  const [initialScript] = useState(() => loadInitialScriptState());
 
   const [activeTab, setActiveTab] = useState<MainTabId>("editor");
   const [actors, setActors] = useState<ActorProfile[]>(loadInitialActors);
@@ -270,13 +300,23 @@ export default function App() {
     loadInitialVoiceNotes
   );
 
-  const [lines, setLines] = useState<DialogueLine[]>(initialScript.current.lines);
+  const [lines, setLines] = useState<DialogueLine[]>(initialScript.lines);
   const [selectedLineId, setSelectedLineId] = useState<string | null>(
-    initialScript.current.lines[0]?.id ?? null
+    initialScript.lines[0]?.id ?? null
   );
   const [speakerActorMap, setSpeakerActorMap] = useState<
     Record<string, string>
-  >(initialScript.current.speakerActorMap);
+  >(initialScript.speakerActorMap);
+  const [autoAssignedSpeakers, setAutoAssignedSpeakers] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [normalizeVolume, setNormalizeVolume] = useState<boolean>(true);
+  const [pendingAutoPlayLineId, setPendingAutoPlayLineId] = useState<
+    string | null
+  >(null);
+  const [deletedUndoBanner, setDeletedUndoBanner] = useState<{
+    lineNumber: number;
+  } | null>(null);
 
   // Tutorial Tooltip state (muncul otomatis saat kunjungan pertama)
   const [tutorialOpen, setTutorialOpen] = useState<boolean>(() => {
@@ -316,6 +356,22 @@ export default function App() {
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const lastMixSignatureRef = useRef<string>("");
+  const pendingDeleteRef = useRef<{
+    line: DialogueLine;
+    index: number;
+    audioUrlToRevoke?: string;
+    timerId: ReturnType<typeof setTimeout>;
+  } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pendingDeleteRef.current) {
+        clearTimeout(pendingDeleteRef.current.timerId);
+        revokeLineUrl(pendingDeleteRef.current.audioUrlToRevoke);
+        pendingDeleteRef.current = null;
+      }
+    };
+  }, []);
 
   // Simpan Bank Aktor & catatan suara ke localStorage
   useEffect(() => {
@@ -395,6 +451,7 @@ export default function App() {
       ...actors.filter((a) => !a.isPreset),
     ];
 
+    const newlyAutoAssigned: string[] = [];
     for (const key of speakerKeys) {
       const existing = nextMap[key];
       if (!existing || !validActorIds.has(existing)) {
@@ -404,6 +461,7 @@ export default function App() {
         if (unusedActor) {
           nextMap[key] = unusedActor.id;
           usedActorIds.add(unusedActor.id);
+          newlyAutoAssigned.push(key);
           changed = true;
         }
       }
@@ -411,6 +469,15 @@ export default function App() {
 
     if (changed) {
       setSpeakerActorMap(nextMap);
+      if (newlyAutoAssigned.length > 0) {
+        setAutoAssignedSpeakers((prev) => {
+          const next = new Set(prev);
+          for (const k of newlyAutoAssigned) {
+            next.add(k);
+          }
+          return next;
+        });
+      }
     }
   }, [lines, actors, speakerActorMap]);
 
@@ -426,7 +493,7 @@ export default function App() {
 
   const computeReadySignature = useCallback(
     (currentLines: DialogueLine[]): string => {
-      return currentLines
+      const linesSig = currentLines
         .map((line, idx) => ({ line, idx }))
         .filter(({ line }) => {
           const actor = resolveActorForLine(line.speakerName);
@@ -441,8 +508,9 @@ export default function App() {
             `${idx}:${line.id}:${line.cacheKey ?? ""}:${line.overlapMs}`
         )
         .join("|");
+      return `${normalizeVolume ? "norm1" : "norm0"}::${linesSig}`;
     },
-    [resolveActorForLine]
+    [resolveActorForLine, normalizeVolume]
   );
 
   const runMix = useCallback(
@@ -475,7 +543,9 @@ export default function App() {
       setIsMixing(true);
       setMixError(null);
       try {
-        const mixed = await mixDialogueLinesWithOverlap(readyEntries);
+        const mixed = await mixDialogueLinesWithOverlap(readyEntries, {
+          normalizeVolume,
+        });
         lastMixSignatureRef.current = signature;
         setMixedResult((prev) => {
           if (prev?.audioUrl) revokeLineUrl(prev.audioUrl);
@@ -491,10 +561,10 @@ export default function App() {
         setIsMixing(false);
       }
     },
-    [computeReadySignature, resolveActorForLine]
+    [computeReadySignature, resolveActorForLine, normalizeVolume]
   );
 
-  // Saat buka tab Hasil, gabungkan hanya jika tanda tangan berubah
+  // Saat buka tab Hasil atau toggle normalisasi volume, gabungkan hanya jika tanda tangan berubah
   useEffect(() => {
     if (activeTab === "results") {
       void runMix(linesRef.current, false);
@@ -540,6 +610,34 @@ export default function App() {
     );
   };
 
+  const handleCommitSpeakerRename = (
+    lineId: string,
+    oldSpeakerName: string,
+    newSpeakerName: string
+  ) => {
+    const trimmedNew = newSpeakerName.trim() || "Narator";
+    const oldKey = normalizeSpeakerKey(oldSpeakerName);
+    const newKey = normalizeSpeakerKey(trimmedNew);
+    handleUpdateLine(lineId, { speakerName: trimmedNew });
+
+    if (oldKey && newKey && oldKey !== newKey) {
+      const prevActorId = speakerActorMap[oldKey];
+      if (!speakerActorMap[newKey] && prevActorId) {
+        setSpeakerActorMap((prev) => {
+          if (prev[newKey] || !prev[oldKey]) return prev;
+          return { ...prev, [newKey]: prev[oldKey] };
+        });
+        if (autoAssignedSpeakers.has(oldKey)) {
+          setAutoAssignedSpeakers((prev) => {
+            const next = new Set(prev);
+            next.add(newKey);
+            return next;
+          });
+        }
+      }
+    }
+  };
+
   const handleAddLine = () => {
     const next = createEmptyLine();
     next.overlapMs = linesRef.current.length === 0 ? 0 : -200;
@@ -548,13 +646,65 @@ export default function App() {
   };
 
   const handleDeleteLine = (lineId: string) => {
-    const target = linesRef.current.find((l) => l.id === lineId);
-    revokeLineUrl(target?.audioUrl);
+    const targetIndex = linesRef.current.findIndex((l) => l.id === lineId);
+    if (targetIndex < 0) return;
+    const target = linesRef.current[targetIndex];
+
+    if (pendingDeleteRef.current) {
+      clearTimeout(pendingDeleteRef.current.timerId);
+      revokeLineUrl(pendingDeleteRef.current.audioUrlToRevoke);
+      pendingDeleteRef.current = null;
+    }
+
+    const strippedLine: DialogueLine = {
+      ...target,
+      status: "idle",
+      audioWavBytes: undefined,
+      audioUrl: undefined,
+      durationSec: undefined,
+      cacheKey: undefined,
+      chunksUsed: undefined,
+      errorMessage: undefined,
+    };
+
+    const timerId = setTimeout(() => {
+      if (pendingDeleteRef.current) {
+        revokeLineUrl(pendingDeleteRef.current.audioUrlToRevoke);
+        pendingDeleteRef.current = null;
+      }
+      setDeletedUndoBanner(null);
+    }, 6000);
+
+    pendingDeleteRef.current = {
+      line: strippedLine,
+      index: targetIndex,
+      audioUrlToRevoke: target.audioUrl,
+      timerId,
+    };
+    setDeletedUndoBanner({ lineNumber: targetIndex + 1 });
+
     const filtered = linesRef.current.filter((l) => l.id !== lineId);
     setLines(filtered);
     if (selectedLineId === lineId) {
       setSelectedLineId(filtered[0]?.id ?? null);
     }
+  };
+
+  const handleUndoDeleteLine = () => {
+    const pending = pendingDeleteRef.current;
+    if (!pending) return;
+    clearTimeout(pending.timerId);
+    revokeLineUrl(pending.audioUrlToRevoke);
+    pendingDeleteRef.current = null;
+    setDeletedUndoBanner(null);
+
+    setLines((prev) => {
+      const next = [...prev];
+      const insertAt = Math.min(pending.index, next.length);
+      next.splice(insertAt, 0, pending.line);
+      return next;
+    });
+    setSelectedLineId(pending.line.id);
   };
 
   const handleReplaceAllLines = (nextLines: DialogueLine[]) => {
@@ -607,95 +757,162 @@ export default function App() {
 
   const generateSingleLineInternal = async (
     line: DialogueLine,
-    onChunkProgress?: (chunkIdx: number, totalChunks: number) => void,
-    signal?: AbortSignal
+    options?: {
+      onChunkProgress?: (chunkIdx: number, totalChunks: number) => void;
+      signal?: AbortSignal;
+      forceRegenerate?: boolean;
+      onStatusMessage?: (msg: string) => void;
+    }
   ): Promise<{
     outcome: "done" | "error" | "aborted";
     errorCode?: string;
     resultPatch?: Partial<DialogueLine>;
   }> => {
+    const { onChunkProgress, signal, forceRegenerate = false, onStatusMessage } =
+      options ?? {};
     const actor = resolveActorForLine(line.speakerName);
     const cacheKey = computeLineCacheKey(line, actor);
 
-    // Pakai cache jika konten, aktor, adegan, dan emosi tidak berubah
-    if (
+    if (forceRegenerate) {
+      clearChunkCacheForLine(line, actor);
+    } else if (
       line.status === "done" &&
       line.audioWavBytes &&
       line.audioUrl &&
       line.cacheKey === cacheKey
     ) {
+      // Pakai cache jika konten, aktor, adegan, dan emosi tidak berubah
       return { outcome: "done" };
     }
 
     handleUpdateLine(line.id, { status: "generating", errorMessage: undefined });
 
-    try {
-      const res = await generateDialogueLineAudio(
-        line,
-        actor,
-        onChunkProgress,
-        signal
-      );
+    const MAX_RATE_LIMIT_RETRIES = 2;
 
-      // Lepas audioUrl lama bila ada
-      const currentLineState = linesRef.current.find((l) => l.id === line.id);
-      if (currentLineState?.audioUrl && currentLineState.audioUrl !== res.audioUrl) {
-        revokeLineUrl(currentLineState.audioUrl);
-      }
+    for (let rateAttempt = 0; rateAttempt <= MAX_RATE_LIMIT_RETRIES; rateAttempt++) {
+      try {
+        const res = await generateDialogueLineAudio(
+          line,
+          actor,
+          onChunkProgress,
+          signal
+        );
 
-      // Hanya perbarui kolom hasil agar ketikan pengguna selama proses tidak tertimpa
-      const resultPatch: Partial<DialogueLine> = {
-        status: "done",
-        errorMessage: undefined,
-        audioWavBytes: res.wavBytes,
-        audioUrl: res.audioUrl,
-        durationSec: res.durationSec,
-        cacheKey,
-        chunksUsed: res.chunksUsed,
-        sampleRate: res.sampleRate,
-        mimeType: res.mimeType,
-      };
-      handleUpdateLine(line.id, resultPatch);
-      return { outcome: "done", resultPatch };
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        handleUpdateLine(line.id, {
-          status: "idle",
+        // Lepas audioUrl lama bila ada
+        const currentLineState = linesRef.current.find((l) => l.id === line.id);
+        if (currentLineState?.audioUrl && currentLineState.audioUrl !== res.audioUrl) {
+          revokeLineUrl(currentLineState.audioUrl);
+        }
+
+        // Hanya perbarui kolom hasil agar ketikan pengguna selama proses tidak tertimpa
+        const resultPatch: Partial<DialogueLine> = {
+          status: "done",
           errorMessage: undefined,
+          audioWavBytes: res.wavBytes,
+          audioUrl: res.audioUrl,
+          durationSec: res.durationSec,
+          cacheKey,
+          chunksUsed: res.chunksUsed,
+          sampleRate: res.sampleRate,
+          mimeType: res.mimeType,
+        };
+        handleUpdateLine(line.id, resultPatch);
+        return { outcome: "done", resultPatch };
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          const current = linesRef.current.find((l) => l.id === line.id);
+          const hasPreviousAudio = Boolean(
+            current?.audioWavBytes && current?.audioUrl
+          );
+          handleUpdateLine(line.id, {
+            status: hasPreviousAudio ? "done" : "idle",
+            errorMessage: undefined,
+          });
+          return { outcome: "aborted" };
+        }
+
+        const code = err instanceof TtsApiError ? err.code : undefined;
+
+        if (code === "RATE_LIMIT" && rateAttempt < MAX_RATE_LIMIT_RETRIES) {
+          onStatusMessage?.("Menunggu batas laju...");
+          try {
+            await sleepWithAbort(20_000, signal);
+            onStatusMessage?.("Mencoba ulang baris...");
+            continue;
+          } catch (sleepErr) {
+            if (sleepErr instanceof DOMException && sleepErr.name === "AbortError") {
+              const current = linesRef.current.find((l) => l.id === line.id);
+              const hasPreviousAudio = Boolean(
+                current?.audioWavBytes && current?.audioUrl
+              );
+              handleUpdateLine(line.id, {
+                status: hasPreviousAudio ? "done" : "idle",
+                errorMessage: undefined,
+              });
+              return { outcome: "aborted" };
+            }
+          }
+        }
+
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Terjadi kesalahan saat menghasilkan suara.";
+
+        handleUpdateLine(line.id, {
+          status: "error",
+          errorMessage: msg,
         });
-        return { outcome: "aborted" };
+        return { outcome: "error", errorCode: code };
       }
-
-      const msg =
-        err instanceof Error
-          ? err.message
-          : "Terjadi kesalahan saat menghasilkan suara.";
-      const code = err instanceof TtsApiError ? err.code : undefined;
-
-      handleUpdateLine(line.id, {
-        status: "error",
-        errorMessage: msg,
-      });
-      return { outcome: "error", errorCode: code };
     }
+
+    return { outcome: "error" };
   };
+
+  useEffect(() => {
+    if (!pendingAutoPlayLineId) return;
+    const target = lines.find((l) => l.id === pendingAutoPlayLineId);
+    if (!target) {
+      setPendingAutoPlayLineId(null);
+      return;
+    }
+    const actor = resolveActorForLine(target.speakerName);
+    if (target.status === "done" && target.audioUrl && !isLineStale(target, actor)) {
+      const audioEl = document.getElementById(
+        `line-audio-${pendingAutoPlayLineId}`
+      ) as HTMLAudioElement | null;
+      if (audioEl) {
+        audioEl.currentTime = 0;
+        void audioEl.play().catch(() => {});
+        setPendingAutoPlayLineId(null);
+      }
+    }
+  }, [lines, pendingAutoPlayLineId, resolveActorForLine]);
 
   const isAnyTtsRunning =
     isGeneratingAll ||
     lines.some((l) => l.status === "generating") ||
     previewLoadingVoice !== null;
 
-  const handlePreviewSingleLine = async (lineId: string) => {
+  const handlePreviewSingleLine = async (
+    lineId: string,
+    forceRegenerate = false
+  ) => {
     if (isAnyTtsRunning) return;
     const target = linesRef.current.find((l) => l.id === lineId);
     if (!target || !target.rawText.trim()) return;
     setBatchSummary(null);
-    const res = await generateSingleLineInternal(target);
+    const res = await generateSingleLineInternal(target, {
+      forceRegenerate,
+    });
     if (res.outcome === "done") {
-      // Beri jeda microtask agar linesRef mencerminkan patch terbaru sebelum mix
-      await new Promise((r) => setTimeout(r, 0));
-      await runMix(linesRef.current);
+      setPendingAutoPlayLineId(lineId);
     }
+  };
+
+  const handleRegenerateLine = (lineId: string) => {
+    void handlePreviewSingleLine(lineId, true);
   };
 
   const handlePreviewVoice = async (voiceName: string) => {
@@ -778,17 +995,21 @@ export default function App() {
           `Memproses baris ${i + 1} dari ${totalCount} (${currentLine.speakerName})...`
         );
 
-        const res = await generateSingleLineInternal(
-          currentLine,
-          (chunkIdx, totalChunks) => {
+        const res = await generateSingleLineInternal(currentLine, {
+          onChunkProgress: (chunkIdx, totalChunks) => {
             if (totalChunks > 1) {
               setGenerationProgress(
                 `Memproses baris ${i + 1}/${totalCount} · bagian ${chunkIdx}/${totalChunks}...`
               );
             }
           },
-          controller.signal
-        );
+          signal: controller.signal,
+          onStatusMessage: (statusMsg) => {
+            setGenerationProgress(
+              `Baris ${i + 1}/${totalCount}: ${statusMsg}`
+            );
+          },
+        });
 
         if (res.outcome === "aborted") {
           stoppedByUser = true;
@@ -812,10 +1033,6 @@ export default function App() {
         }
       }
 
-      setGenerationProgress("Menggabungkan audio di browser...");
-      await new Promise((r) => setTimeout(r, 0));
-      await runMix(linesRef.current);
-
       if (stoppedByUser) {
         setBatchSummary({
           type: "partial",
@@ -829,7 +1046,7 @@ export default function App() {
       } else if (errorCount === 0 && successCount > 0) {
         setBatchSummary({
           type: "success",
-          text: `Semua ${successCount} baris berhasil dibuat dan digabungkan. Buka tab Hasil untuk memutar atau mengunduh WAV.`,
+          text: `Semua ${successCount} baris berhasil dibuat. Buka tab Hasil untuk menggabungkan, memutar, atau mengunduh WAV.`,
         });
       } else if (errorCount > 0 && successCount > 0) {
         setBatchSummary({
@@ -886,19 +1103,33 @@ export default function App() {
               lines={lines}
               actors={actors}
               speakerActorMap={speakerActorMap}
+              autoAssignedSpeakers={autoAssignedSpeakers}
               selectedLineId={selectedLineId}
               onSelectLine={setSelectedLineId}
               onUpdateLine={handleUpdateLine}
+              onCommitSpeakerRename={handleCommitSpeakerRename}
               onAddLine={handleAddLine}
               onDeleteLine={handleDeleteLine}
+              deletedUndoBanner={deletedUndoBanner}
+              onUndoDeleteLine={handleUndoDeleteLine}
               onReplaceAllLines={handleReplaceAllLines}
-              onMapSpeakerActor={(speaker, actorId) =>
+              onMapSpeakerActor={(speaker, actorId) => {
+                const key = normalizeSpeakerKey(speaker);
                 setSpeakerActorMap((prev) => ({
                   ...prev,
-                  [normalizeSpeakerKey(speaker)]: actorId,
-                }))
+                  [key]: actorId,
+                }));
+                setAutoAssignedSpeakers((prev) => {
+                  if (!prev.has(key)) return prev;
+                  const next = new Set(prev);
+                  next.delete(key);
+                  return next;
+                });
+              }}
+              onPreviewSingleLine={(lineId) =>
+                void handlePreviewSingleLine(lineId, false)
               }
-              onPreviewSingleLine={handlePreviewSingleLine}
+              onRegenerateLine={handleRegenerateLine}
               onLoadSampleScript={handleLoadSampleScript}
               onOpenTutorial={() => {
                 setTutorialStep(0);
@@ -938,6 +1169,8 @@ export default function App() {
             mixedResult={mixedResult}
             isMixing={isMixing}
             mixError={mixError}
+            normalizeVolume={normalizeVolume}
+            onToggleNormalizeVolume={setNormalizeVolume}
             onRemix={() => void runMix(linesRef.current, true)}
             onGoToEditor={() => setActiveTab("editor")}
           />

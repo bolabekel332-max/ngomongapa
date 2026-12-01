@@ -307,16 +307,17 @@ function resampleFloat32Linear(
 }
 
 /**
- * Memangkas keheningan di awal dan akhir baris (ambang ~180 Int16)
- * sambil menyisakan margin 30 ms untuk proses mixing.
+ * Memangkas keheningan di awal dan akhir baris (ambang ~120 Int16)
+ * sambil menyisakan margin awal 30 ms dan margin akhir 80 ms untuk proses mixing.
  */
 function trimEdgeSilenceForMix(
   samples: Float32Array,
   sampleRate: number
 ): Float32Array {
   if (samples.length === 0) return samples;
-  const THRESHOLD = 180 / 32768;
-  const MARGIN = Math.round(sampleRate * 0.03); // 30 ms
+  const THRESHOLD = 120 / 32768;
+  const START_MARGIN = Math.round(sampleRate * 0.03); // 30 ms
+  const END_MARGIN = Math.round(sampleRate * 0.08); // 80 ms
 
   let firstLoud = 0;
   while (firstLoud < samples.length && Math.abs(samples[firstLoud]) < THRESHOLD) {
@@ -332,18 +333,18 @@ function trimEdgeSilenceForMix(
     lastLoud--;
   }
 
-  const start = Math.max(0, firstLoud - MARGIN);
-  const end = Math.min(samples.length, lastLoud + 1 + MARGIN);
+  const start = Math.max(0, firstLoud - START_MARGIN);
+  const end = Math.min(samples.length, lastLoud + 1 + END_MARGIN);
   return samples.slice(start, end);
 }
 
 /**
- * Menormalkan puncak ke sekitar -3 dBFS tanpa menaikkan lebih dari +6 dB.
+ * Menormalkan puncak ke sekitar -3 dBFS tanpa menaikkan lebih dari +3 dB.
  */
 function normalizePeakForMix(samples: Float32Array): Float32Array {
   if (samples.length === 0) return samples;
   const TARGET_PEAK = Math.pow(10, -3 / 20); // ~0.7079 (-3 dBFS)
-  const MAX_BOOST_GAIN = Math.pow(10, 6 / 20); // ~1.995 (+6 dB)
+  const MAX_BOOST_GAIN = Math.pow(10, 3 / 20); // ~1.4125 (+3 dB)
 
   let peak = 0;
   for (let i = 0; i < samples.length; i++) {
@@ -367,16 +368,22 @@ export interface MixLineInput {
   lineNumber: number;
 }
 
+export interface MixOptions {
+  normalizeVolume?: boolean;
+}
+
 /**
  * Menggabungkan baris audio yang siap (done & tidak usang) dengan Web Audio API OfflineAudioContext:
- * - Pangkas hening awal/akhir (margin 30 ms) khusus mixing
- * - Normalisasi puncak ke -3 dBFS (maks +6 dB) + DynamicsCompressorNode anti-clipping
+ * - Pangkas hening awal/akhir (margin 30 ms / 80 ms) khusus mixing
+ * - Opsional normalisasi puncak ke -3 dBFS (maks +3 dB) + DynamicsCompressorNode anti-clipping
  * - Mendukung jeda (-1500 ms) hingga tumpang tindih (+1500 ms)
  * - Resample otomatis jika sample rate antar baris berbeda
  */
 export async function mixDialogueLinesWithOverlap(
-  entries: MixLineInput[]
+  entries: MixLineInput[],
+  options: MixOptions = {}
 ): Promise<MixedResult> {
+  const { normalizeVolume = true } = options;
   const readyEntries = entries.filter(
     (entry): entry is { line: DialogueLine & { audioWavBytes: Uint8Array }; lineNumber: number } =>
       entry.line.status === "done" && Boolean(entry.line.audioWavBytes)
@@ -397,7 +404,7 @@ export async function mixDialogueLinesWithOverlap(
     }
     const resampled = resampleFloat32Linear(rawFloat, lineRate, targetRate);
     const trimmed = trimEdgeSilenceForMix(resampled, targetRate);
-    return normalizePeakForMix(trimmed);
+    return normalizeVolume ? normalizePeakForMix(trimmed) : trimmed;
   });
 
   const timeline: MixedTimelineItem[] = [];

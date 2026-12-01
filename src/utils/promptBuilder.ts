@@ -32,45 +32,46 @@ function describeTraitPair(
   midLabel: string,
   highLabel: string
 ): string {
-  if (value <= 30) return `${lowLabel} kuat`;
+  if (value <= 30) return `sangat ${lowLabel}`;
   if (value <= 44) return `cenderung ${lowLabel}`;
   if (value <= 56) return midLabel;
   if (value <= 70) return `cenderung ${highLabel}`;
-  return `${highLabel} kuat`;
+  return `sangat ${highLabel}`;
 }
 
 export function buildAudioProfileText(actor: ActorProfile): string {
   const weightDesc = describeTraitPair(
     actor.traits.weight,
-    "suara berat dan dalam",
+    "berat dan dalam",
     "bobot vokal seimbang",
-    "suara ringan dan tinggi"
+    "ringan dan tinggi"
   );
   const raspDesc = describeTraitPair(
     actor.traits.rasp,
-    "tekstur serak berkarakter",
+    "serak berkarakter",
     "tekstur vokal natural",
-    "tekstur halus dan jernih"
+    "halus dan jernih"
   );
   const paceDesc = describeTraitPair(
     actor.traits.pace,
-    "tempo bicara cepat dan sigap",
+    "cepat dan sigap",
     "tempo bicara sedang",
-    "tempo bicara lambat dan santai"
+    "lambat dan santai"
   );
   const exprDesc = describeTraitPair(
     actor.traits.emotionRange,
-    "pembawaan tenang terkendali",
+    "tenang terkendali",
     "ekspresi dinamis wajar",
-    "pembawaan sangat emosional dan ekspresif"
+    "emosional dan ekspresif"
   );
 
   return [
-    `Pembicara: ${actor.name}.`,
-    `Karakter usia: ${actor.age}.`,
-    `Gaya logat dan pelafalan: Bahasa Indonesia dengan sentuhan ${actor.accent} (dibentuk melalui arahan vokal).`,
-    `Karakteristik suara: ${weightDesc}, ${raspDesc}, ${paceDesc}, serta ${exprDesc}.`,
-  ].join(" ");
+    `Pembicara: ${actor.name}. Karakter usia: ${actor.age}. Gaya logat dan pelafalan: Bahasa Indonesia dengan sentuhan ${actor.accent} (dibentuk melalui arahan vokal).`,
+    `Bobot suara: ${weightDesc}.`,
+    `Tekstur suara: ${raspDesc}.`,
+    `Tempo bicara: ${paceDesc}.`,
+    `Ekspresi: ${exprDesc}.`,
+  ].join("\n");
 }
 
 const INDONESIAN_TAG_SYNONYMS: Array<[RegExp, string]> = [
@@ -309,29 +310,23 @@ function isValidSpeakerCandidate(
   candidate: string,
   knownSpeakers: Set<string>
 ): boolean {
-  const normalized = normalizeSpeakerKey(candidate);
+  const trimmed = candidate.trim();
+  const normalized = normalizeSpeakerKey(trimmed);
   if (!normalized) return false;
   if (knownSpeakers.has(normalized)) return true;
-  if (candidate.length > 24) return false;
-  const words = candidate.trim().split(/\s+/);
+  if (trimmed.length > 24) return false;
+  const words = trimmed.split(/\s+/);
   if (words.length > 3) return false;
-  if (/[,.!?;[\]()]/.test(candidate)) return false;
-  if (/^\d+$/.test(candidate.trim())) return false;
+  if (/[,.!?;[\]()]/.test(trimmed)) return false;
+  if (/\d/.test(trimmed)) return false;
+  if (/^[a-zà-öø-ÿ]/.test(trimmed)) return false;
   return true;
 }
 
-export function parseRawScriptToLines(
-  rawScript: string,
+function buildKnownSpeakerSet(
   existingLines: DialogueLine[],
-  knownMapSpeakers: string[] = []
-): DialogueLine[] {
-  const rawRows = rawScript
-    .split(/\r?\n/)
-    .map((r) => r.trim())
-    .filter(Boolean);
-
-  const defaultScene = SCENE_PRESETS[0];
-
+  knownMapSpeakers: string[]
+): Set<string> {
   const knownSpeakers = new Set<string>();
   for (const l of existingLines) {
     const k = normalizeSpeakerKey(l.speakerName);
@@ -341,8 +336,19 @@ export function parseRawScriptToLines(
     const k = normalizeSpeakerKey(s);
     if (k) knownSpeakers.add(k);
   }
+  return knownSpeakers;
+}
 
-  const parsedRows = rawRows.map((row) => {
+function parseRawScriptRows(
+  rawScript: string,
+  knownSpeakers: Set<string>
+): Array<{ speakerName: string; rawText: string }> {
+  const rawRows = rawScript
+    .split(/\r?\n/)
+    .map((r) => r.trim())
+    .filter(Boolean);
+
+  return rawRows.map((row) => {
     const colonIdx = row.indexOf(":");
     let speakerName = "Narator";
     let rawText = row;
@@ -361,6 +367,39 @@ export function parseRawScriptToLines(
     }
     return { speakerName, rawText };
   });
+}
+
+export function detectSpeakersInRaw(
+  rawScript: string,
+  existingLines: DialogueLine[],
+  knownMapSpeakers: string[] = []
+): Array<{ name: string; isNew: boolean }> {
+  const knownSpeakers = buildKnownSpeakerSet(existingLines, knownMapSpeakers);
+  const rows = parseRawScriptRows(rawScript, knownSpeakers);
+  const seen = new Set<string>();
+  const detected: Array<{ name: string; isNew: boolean }> = [];
+
+  for (const row of rows) {
+    const key = normalizeSpeakerKey(row.speakerName);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    detected.push({
+      name: row.speakerName.trim(),
+      isNew: !knownSpeakers.has(key),
+    });
+  }
+
+  return detected;
+}
+
+export function parseRawScriptToLines(
+  rawScript: string,
+  existingLines: DialogueLine[],
+  knownMapSpeakers: string[] = []
+): DialogueLine[] {
+  const defaultScene = SCENE_PRESETS[0];
+  const knownSpeakers = buildKnownSpeakerSet(existingLines, knownMapSpeakers);
+  const parsedRows = parseRawScriptRows(rawScript, knownSpeakers);
 
   const usedOldIndices = new Set<number>();
   const results: Array<DialogueLine | null> = new Array(parsedRows.length).fill(null);

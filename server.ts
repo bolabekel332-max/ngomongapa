@@ -47,10 +47,6 @@ function sleep(ms: number): Promise<void> {
 }
 
 function getClientIp(req: Request): string {
-  const forwarded = req.headers["x-forwarded-for"];
-  if (typeof forwarded === "string" && forwarded.trim()) {
-    return forwarded.split(",")[0].trim();
-  }
   return req.ip || req.socket.remoteAddress || "unknown";
 }
 
@@ -85,6 +81,8 @@ function extractHttpStatus(err: unknown): number | undefined {
   if (typeof record.code === "number") return record.code;
   const msg = typeof record.message === "string" ? record.message : "";
   if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED")) return 429;
+  if (msg.includes("503") || msg.includes("UNAVAILABLE")) return 503;
+  if (msg.includes("500") || msg.includes("INTERNAL")) return 500;
   if (msg.includes("403") || msg.includes("PERMISSION_DENIED")) return 403;
   if (msg.includes("404") || msg.includes("NOT_FOUND")) return 404;
   if (msg.includes("400") || msg.includes("INVALID_ARGUMENT")) return 400;
@@ -194,11 +192,18 @@ async function generateTtsWithRetry(
     } catch (err) {
       lastError = err;
       const status = extractHttpStatus(err);
-      const isRetryable = status === 429 || status === 503;
+      const isEmptyAudio =
+        err instanceof Error && err.message === "EMPTY_AUDIO_RESPONSE";
+      const isQuotaOrUnavailable = status === 429 || status === 503;
+      const isTransientOnce = isEmptyAudio || status === 500;
 
-      if (isRetryable && attempt < MAX_RETRY_429) {
+      if (isQuotaOrUnavailable && attempt < MAX_RETRY_429) {
         const delayMs = attempt === 0 ? 1800 : 3800;
         await sleep(delayMs);
+        continue;
+      }
+      if (isTransientOnce && attempt < 1) {
+        await sleep(1200);
         continue;
       }
       break;
@@ -210,6 +215,7 @@ async function generateTtsWithRetry(
 
 async function startServer() {
   const app = express();
+  app.set("trust proxy", 1);
   app.use(express.json({ limit: "1mb" }));
 
   app.get("/api/health", (_req: Request, res: Response) => {

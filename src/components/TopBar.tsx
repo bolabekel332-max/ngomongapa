@@ -32,12 +32,12 @@ export function TopBar({
   return (
     <>
       <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#0C0D10]/95 backdrop-blur-md">
-        <div className="mx-auto flex h-14 md:h-16 max-w-[1440px] items-center justify-between gap-4 md:gap-8 px-4 md:px-6">
+        <div className="mx-auto flex h-14 md:h-16 max-w-[1440px] items-center justify-between gap-2 sm:gap-4 md:gap-8 px-3 sm:px-4 md:px-6">
           {/* Zona 1: Wordmark satu baris */}
           <button
             type="button"
             onClick={() => onSelectTab("editor")}
-            className="font-display text-base md:text-lg font-bold tracking-tight text-[#F3F4F6] whitespace-nowrap shrink-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] rounded"
+            className="font-display text-sm sm:text-base md:text-lg font-bold tracking-tight text-[#F3F4F6] whitespace-nowrap shrink-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] rounded"
           >
             Ruang Sutradara Suara
           </button>
@@ -77,14 +77,14 @@ export function TopBar({
           <div className="flex items-center gap-2 shrink-0">
             {isGeneratingAll ? (
               <>
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono tabular-nums text-[#FDE68A] whitespace-nowrap">
+                <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono tabular-nums text-[#FDE68A] whitespace-nowrap">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E5A93C] shrink-0" />
                   <span>{progressText || "Memproses..."}</span>
                 </span>
                 <button
                   type="button"
                   onClick={onStopGenerateAll}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg border border-red-400/50 bg-red-500/20 text-red-100 text-xs md:text-sm font-semibold whitespace-nowrap shrink-0 hover:bg-red-500/30 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 sm:px-3.5 py-2 rounded-lg border border-red-400/50 bg-red-500/20 text-red-100 text-xs md:text-sm font-semibold whitespace-nowrap shrink-0 hover:bg-red-500/30 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
                 >
                   <Square className="w-3.5 h-3.5 fill-current shrink-0" />
                   <span>Hentikan</span>
@@ -95,7 +95,7 @@ export function TopBar({
                 type="button"
                 onClick={onGenerateAll}
                 disabled={!hasLines}
-                className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0C0D10] text-xs md:text-sm font-semibold whitespace-nowrap shrink-0 hover:bg-[#F0B84E] active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FDE68A]"
+                className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3 sm:px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0C0D10] text-xs md:text-sm font-semibold whitespace-nowrap shrink-0 hover:bg-[#F0B84E] active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FDE68A]"
               >
                 <span>Generate Semua</span>
               </button>

@@ -19,6 +19,7 @@ import {
   WARNING_SCRIPT_BYTES,
   WARNING_TOTAL_BYTES,
   buildDirectorPromptParts,
+  detectSpeakersInRaw,
   getScenePresetById,
   isLineStale,
   normalizeSpeakerKey,
@@ -31,14 +32,23 @@ interface ScriptEditorTabProps {
   lines: DialogueLine[];
   actors: ActorProfile[];
   speakerActorMap: Record<string, string>;
+  autoAssignedSpeakers: Set<string>;
   selectedLineId: string | null;
   onSelectLine: (lineId: string) => void;
   onUpdateLine: (lineId: string, patch: Partial<DialogueLine>) => void;
+  onCommitSpeakerRename: (
+    lineId: string,
+    oldSpeakerName: string,
+    newSpeakerName: string
+  ) => void;
   onAddLine: () => void;
   onDeleteLine: (lineId: string) => void;
+  deletedUndoBanner: { lineNumber: number } | null;
+  onUndoDeleteLine: () => void;
   onReplaceAllLines: (nextLines: DialogueLine[]) => void;
   onMapSpeakerActor: (speakerName: string, actorId: string) => void;
   onPreviewSingleLine: (lineId: string) => void;
+  onRegenerateLine: (lineId: string) => void;
   onLoadSampleScript: () => void;
   onOpenTutorial: () => void;
   isGeneratingAll: boolean;
@@ -53,18 +63,65 @@ function formatOverlapLabel(ms: number): string {
   return `tumpang tindih ${ms} ms`;
 }
 
+function SpeakerNameInput({
+  value,
+  ariaLabel,
+  onCommit,
+}: {
+  value: string;
+  ariaLabel: string;
+  onCommit: (nextValue: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
+  const commitIfChanged = () => {
+    const trimmed = draft.trim() || value || "Narator";
+    setDraft(trimmed);
+    if (trimmed !== value) {
+      onCommit(trimmed);
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      value={draft}
+      onClick={(e) => e.stopPropagation()}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commitIfChanged}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
+      }}
+      aria-label={ariaLabel}
+      className="w-32 sm:w-36 rounded-md border border-white/[0.08] bg-[#0C0D10] px-2.5 py-1 text-xs font-semibold text-[#F3F4F6] focus:border-[#E5A93C] focus:outline-none"
+    />
+  );
+}
+
 export function ScriptEditorTab({
   lines,
   actors,
   speakerActorMap,
+  autoAssignedSpeakers,
   selectedLineId,
   onSelectLine,
   onUpdateLine,
+  onCommitSpeakerRename,
   onAddLine,
   onDeleteLine,
+  deletedUndoBanner,
+  onUndoDeleteLine,
   onReplaceAllLines,
   onMapSpeakerActor,
   onPreviewSingleLine,
+  onRegenerateLine,
   onLoadSampleScript,
   onOpenTutorial,
   isGeneratingAll,
@@ -126,6 +183,10 @@ export function ScriptEditorTab({
     .map(([voice, speakers]) => `${speakers.join(" dan ")} (${voice})`);
 
   const hasNonEmptyLines = lines.some((l) => l.rawText.trim().length > 0);
+  const detectedRawSpeakers =
+    editorMode === "raw"
+      ? detectSpeakersInRaw(rawDraft, lines, Object.keys(speakerActorMap))
+      : [];
 
   const requestLoadSample = () => {
     if (hasNonEmptyLines) {
@@ -327,14 +388,22 @@ export function ScriptEditorTab({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
             {uniqueSpeakers.map(({ key, displayName }) => {
               const assignedActor = getActorForSpeaker(displayName);
+              const isAutoAssigned = autoAssignedSpeakers.has(key);
               return (
                 <div
                   key={key}
                   className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-[#13151A] px-3 py-2"
                 >
-                  <span className="text-xs font-semibold text-[#F3F4F6] truncate max-w-[110px]">
-                    {displayName}
-                  </span>
+                  <div className="min-w-0 max-w-[120px]">
+                    <span className="block text-xs font-semibold text-[#F3F4F6] truncate">
+                      {displayName}
+                    </span>
+                    {isAutoAssigned && (
+                      <span className="block text-[10px] font-medium text-amber-300 truncate">
+                        otomatis, cek dulu
+                      </span>
+                    )}
+                  </div>
                   <select
                     aria-label={`Pilih aktor untuk ${displayName}`}
                     value={assignedActor?.id ?? ""}
@@ -386,6 +455,36 @@ export function ScriptEditorTab({
                 placeholder={`Contoh:\nPak Budi: Kopi satu lagi ya!\nBu Ratna: [Menghela napas] Sebentar, lagi diseduh.`}
                 className="w-full rounded-lg border border-white/[0.08] bg-[#0C0D10] p-3.5 font-sans text-sm leading-relaxed text-[#F3F4F6] placeholder-[#6B7280] focus:border-[#E5A93C] focus:outline-none"
               />
+
+              {detectedRawSpeakers.length > 0 && (
+                <div className="rounded-lg border border-white/[0.07] bg-[#13151A] px-3 py-2.5 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-medium text-[#9CA3AF]">
+                      Karakter terdeteksi:
+                    </span>
+                    {detectedRawSpeakers.map((sp) => (
+                      <span
+                        key={sp.name}
+                        className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+                          sp.isNew
+                            ? "border border-amber-500/40 bg-amber-500/15 text-amber-200"
+                            : "border border-white/[0.1] bg-[#191C23] text-[#E5E7EB]"
+                        }`}
+                      >
+                        {sp.name}
+                        {sp.isNew && (
+                          <span className="text-[10px] text-amber-300">
+                            (baru)
+                          </span>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-[#9CA3AF]">
+                    Bukan nama karakter? Hapus titik duanya di baris itu.
+                  </p>
+                </div>
+              )}
 
               {confirmAction === "apply-raw" && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100">
@@ -468,11 +567,28 @@ export function ScriptEditorTab({
               </div>
             </div>
           ) : (
-            lines.map((line, index) => {
-              const actor = getActorForSpeaker(line.speakerName);
-              const isSelected = selectedLine?.id === line.id;
-              const stale = isLineStale(line, actor);
-              const byteStats = buildDirectorPromptParts(line, actor);
+            <>
+              {deletedUndoBanner && (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5A93C]/35 bg-[#191C23] px-4 py-2.5 text-xs text-[#F3F4F6]">
+                  <span>
+                    Baris #{String(deletedUndoBanner.lineNumber).padStart(2, "0")} dihapus
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onUndoDeleteLine}
+                    className="font-semibold text-[#E5A93C] hover:text-[#FDE68A] whitespace-nowrap"
+                  >
+                    Urungkan
+                  </button>
+                </div>
+              )}
+              {lines.map((line, index) => {
+                const actor = getActorForSpeaker(line.speakerName);
+                const isSelected = selectedLine?.id === line.id;
+                const stale = isLineStale(line, actor);
+                const isLineReady =
+                  line.status === "done" && !stale && Boolean(line.audioUrl);
+                const byteStats = buildDirectorPromptParts(line, actor);
               const nearScriptLimit = byteStats.scriptBytes > WARNING_SCRIPT_BYTES;
               const overScriptLimit = byteStats.scriptBytes > MAX_SCRIPT_BYTES;
               const nearTotalLimit = byteStats.totalBytes > WARNING_TOTAL_BYTES;
@@ -524,17 +640,16 @@ export function ScriptEditorTab({
                         <span className="font-mono tabular-nums text-xs font-semibold text-[#E5A93C]">
                           #{String(index + 1).padStart(2, "0")}
                         </span>
-                        <input
-                          type="text"
+                        <SpeakerNameInput
                           value={line.speakerName}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) =>
-                            onUpdateLine(line.id, {
-                              speakerName: e.target.value,
-                            })
+                          ariaLabel={`Nama pembicara baris ${index + 1}`}
+                          onCommit={(nextName) =>
+                            onCommitSpeakerRename(
+                              line.id,
+                              line.speakerName,
+                              nextName
+                            )
                           }
-                          aria-label={`Nama pembicara baris ${index + 1}`}
-                          className="w-32 sm:w-36 rounded-md border border-white/[0.08] bg-[#0C0D10] px-2.5 py-1 text-xs font-semibold text-[#F3F4F6] focus:border-[#E5A93C] focus:outline-none"
                         />
                         <span className="text-xs text-[#9CA3AF] truncate">
                           {actor.name} ({actor.baseVoice}) · {scenePreset.title}
@@ -545,7 +660,7 @@ export function ScriptEditorTab({
                       </div>
 
                       <div
-                        className="flex items-center gap-1.5"
+                        className="flex flex-wrap items-center gap-1.5"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <button
@@ -563,9 +678,22 @@ export function ScriptEditorTab({
                         <button
                           type="button"
                           disabled={
-                            isAnyTtsRunning || !line.rawText.trim()
+                            !line.rawText.trim() ||
+                            (!isLineReady && isAnyTtsRunning)
                           }
-                          onClick={() => onPreviewSingleLine(line.id)}
+                          onClick={() => {
+                            if (isLineReady) {
+                              const audioEl = document.getElementById(
+                                `line-audio-${line.id}`
+                              ) as HTMLAudioElement | null;
+                              if (audioEl) {
+                                audioEl.currentTime = 0;
+                                void audioEl.play().catch(() => {});
+                                return;
+                              }
+                            }
+                            onPreviewSingleLine(line.id);
+                          }}
                           className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg border border-[#E5A93C]/40 bg-[#E5A93C]/10 text-xs font-medium text-[#FDE68A] hover:bg-[#E5A93C]/20 disabled:opacity-45 whitespace-nowrap transition-colors"
                         >
                           {line.status === "generating" ? (
@@ -580,6 +708,18 @@ export function ScriptEditorTab({
                             </>
                           )}
                         </button>
+
+                        {isLineReady && (
+                          <button
+                            type="button"
+                            disabled={isAnyTtsRunning}
+                            onClick={() => onRegenerateLine(line.id)}
+                            className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1.5 rounded-lg border border-white/[0.12] bg-[#13151A] text-xs font-medium text-[#D1D5DB] hover:border-[#E5A93C]/45 hover:text-[#F3F4F6] disabled:opacity-45 whitespace-nowrap transition-colors"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5 text-[#E5A93C]" />
+                            <span>Buat ulang</span>
+                          </button>
+                        )}
 
                         <button
                           type="button"
@@ -705,6 +845,7 @@ export function ScriptEditorTab({
                         onClick={(e) => e.stopPropagation()}
                       >
                         <audio
+                          id={`line-audio-${line.id}`}
                           controls
                           src={line.audioUrl}
                           className="w-full h-9"
@@ -714,7 +855,8 @@ export function ScriptEditorTab({
                   </div>
                 </div>
               );
-            })
+              })}
+            </>
           )}
         </div>
 
