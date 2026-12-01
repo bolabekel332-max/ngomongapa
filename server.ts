@@ -4,6 +4,7 @@ import type { Request, Response } from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI } from "@google/genai";
+import { GEMINI_VOICES } from "./src/data/presets";
 
 // ============================================================================
 // KONSTANTA MODEL TTS UTAMA — Ubah di sini untuk mengganti versi model
@@ -13,6 +14,11 @@ const TTS_LANGUAGE_CODE = "id-ID";
 const MAX_SCRIPT_BYTES = 4000;
 const MAX_TOTAL_BYTES = 8000;
 const MAX_RETRY_429 = 2;
+const RATE_LIMIT_MAX_PER_MIN = 40;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+
+const ALLOWED_VOICE_SET = new Set<string>(GEMINI_VOICES);
+const ipRequestLog = new Map<string, number[]>();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,6 +46,37 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function getClientIp(req: Request): string {
+  const forwarded = req.headers["x-forwarded-for"];
+  if (typeof forwarded === "string" && forwarded.trim()) {
+    return forwarded.split(",")[0].trim();
+  }
+  return req.ip || req.socket.remoteAddress || "unknown";
+}
+
+function isRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const windowStart = now - RATE_LIMIT_WINDOW_MS;
+  const timestamps = (ipRequestLog.get(ip) ?? []).filter(
+    (ts) => ts > windowStart
+  );
+  if (timestamps.length >= RATE_LIMIT_MAX_PER_MIN) {
+    ipRequestLog.set(ip, timestamps);
+    return true;
+  }
+  timestamps.push(now);
+  ipRequestLog.set(ip, timestamps);
+  // Bersihkan entri lama secara berkala agar memori tidak membengkak
+  if (ipRequestLog.size > 500) {
+    for (const [key, list] of ipRequestLog.entries()) {
+      if (list.every((ts) => ts <= windowStart)) {
+        ipRequestLog.delete(key);
+      }
+    }
+  }
+  return false;
+}
+
 function extractHttpStatus(err: unknown): number | undefined {
   if (!err || typeof err !== "object") return undefined;
   const record = err as Record<string, unknown>;
@@ -54,7 +91,11 @@ function extractHttpStatus(err: unknown): number | undefined {
   return undefined;
 }
 
-function formatIndonesianError(err: unknown): { status: number; message: string } {
+function formatIndonesianError(err: unknown): {
+  status: number;
+  message: string;
+  code?: string;
+} {
   if (err instanceof Error && err.message === "MISSING_API_KEY") {
     return {
       status: 500,
@@ -64,13 +105,13 @@ function formatIndonesianError(err: unknown): { status: number; message: string 
   }
 
   const status = extractHttpStatus(err);
-  const rawMessage = err instanceof Error ? err.message : String(err);
 
   if (status === 429) {
     return {
       status: 429,
+      code: "QUOTA",
       message:
-        "Batas kuota permintaan suara tercapai (429). Sistem sudah mencoba ulang otomatis 2 kali. Tunggu sekitar 10–30 detik lalu coba lagi.",
+        "Batas kuota permintaan suara tercapai (429). Sistem sudah mencoba ulang otomatis 2 kali. Tunggu beberapa saat lalu coba lagi.",
     };
   }
   if (status === 403) {
@@ -94,20 +135,22 @@ function formatIndonesianError(err: unknown): { status: number; message: string 
     };
   }
 
+  console.error("[TTS Server Error]", err);
   return {
     status: status && status >= 400 && status < 600 ? status : 500,
-    message: `Gagal menghasilkan suara dari Gemini TTS: ${rawMessage}`,
+    message:
+      "Terjadi gangguan sementara saat menghasilkan suara dari layanan Gemini. Silakan coba lagi sebentar lagi.",
   };
 }
 
 interface TtsRequestBody {
-  prompt: string;
-  scriptText?: string;
-  voiceName: string;
+  directorBlock?: string;
+  transcript?: string;
+  voiceName?: string;
 }
 
 async function generateTtsWithRetry(
-  prompt: string,
+  finalPrompt: string,
   voiceName: string
 ): Promise<{ audioBase64: string; mimeType: string; retriesUsed: number }> {
   const ai = getAiClient();
@@ -120,7 +163,7 @@ async function generateTtsWithRetry(
         contents: [
           {
             role: "user",
-            parts: [{ text: prompt }],
+            parts: [{ text: finalPrompt }],
           },
         ],
         config: {
@@ -147,7 +190,7 @@ async function generateTtsWithRetry(
         }
       }
 
-      throw new Error("Respons model tidak berisi data audio.");
+      throw new Error("EMPTY_AUDIO_RESPONSE");
     } catch (err) {
       lastError = err;
       const status = extractHttpStatus(err);
@@ -179,38 +222,61 @@ async function startServer() {
   });
 
   app.post("/api/tts", async (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
+    if (isRateLimited(clientIp)) {
+      res.status(429).json({
+        code: "RATE_LIMIT",
+        error:
+          "Terlalu banyak permintaan dari alamat Anda (maksimal 40 permintaan per menit). Tunggu sebentar lalu coba lagi.",
+      });
+      return;
+    }
+
     try {
       const body = req.body as Partial<TtsRequestBody>;
-      const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
-      const scriptText =
-        typeof body.scriptText === "string" ? body.scriptText.trim() : "";
+      const directorBlock =
+        typeof body.directorBlock === "string"
+          ? body.directorBlock.trim()
+          : "";
+      const transcript =
+        typeof body.transcript === "string" ? body.transcript.trim() : "";
       const voiceName =
-        typeof body.voiceName === "string" && body.voiceName.trim()
-          ? body.voiceName.trim()
-          : "Kore";
+        typeof body.voiceName === "string" ? body.voiceName.trim() : "";
 
-      if (!prompt) {
+      if (!voiceName || !ALLOWED_VOICE_SET.has(voiceName)) {
         res.status(400).json({
-          error: "Teks arahan dan naskah tidak boleh kosong.",
+          error:
+            "Nama suara tidak valid. Pilih salah satu dari 30 suara bawaan Gemini yang tersedia.",
         });
         return;
       }
 
-      if (scriptText && utf8ByteLength(scriptText) > MAX_SCRIPT_BYTES) {
+      if (!transcript) {
+        res.status(400).json({
+          error: "Teks naskah tidak boleh kosong.",
+        });
+        return;
+      }
+
+      const finalPrompt = directorBlock
+        ? `${directorBlock}\n\n#### TRANSCRIPT\n${transcript}`
+        : transcript;
+
+      if (utf8ByteLength(transcript) > MAX_SCRIPT_BYTES) {
         res.status(400).json({
           error: `Teks naskah melebihi batas ${MAX_SCRIPT_BYTES} byte per permintaan.`,
         });
         return;
       }
 
-      if (utf8ByteLength(prompt) > MAX_TOTAL_BYTES) {
+      if (utf8ByteLength(finalPrompt) > MAX_TOTAL_BYTES) {
         res.status(400).json({
           error: `Gabungan arahan dan naskah melebihi batas ${MAX_TOTAL_BYTES} byte per permintaan.`,
         });
         return;
       }
 
-      const result = await generateTtsWithRetry(prompt, voiceName);
+      const result = await generateTtsWithRetry(finalPrompt, voiceName);
       res.json({
         audioBase64: result.audioBase64,
         mimeType: result.mimeType,
@@ -219,7 +285,10 @@ async function startServer() {
       });
     } catch (err) {
       const formatted = formatIndonesianError(err);
-      res.status(formatted.status).json({ error: formatted.message });
+      res.status(formatted.status).json({
+        error: formatted.message,
+        ...(formatted.code ? { code: formatted.code } : {}),
+      });
     }
   });
 
@@ -240,7 +309,9 @@ async function startServer() {
 
   const port = Number(process.env.PORT || 3000);
   app.listen(port, "0.0.0.0", () => {
-    console.log(`Ruang Sutradara Suara server listening on http://0.0.0.0:${port}`);
+    console.log(
+      `Ruang Sutradara Suara server listening on http://0.0.0.0:${port}`
+    );
   });
 }
 

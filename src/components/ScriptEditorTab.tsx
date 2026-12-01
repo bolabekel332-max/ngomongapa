@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -20,6 +20,8 @@ import {
   WARNING_TOTAL_BYTES,
   buildDirectorPromptParts,
   getScenePresetById,
+  isLineStale,
+  normalizeSpeakerKey,
   parseRawScriptToLines,
   serializeLinesToRawScript,
 } from "../utils/promptBuilder";
@@ -40,8 +42,15 @@ interface ScriptEditorTabProps {
   onLoadSampleScript: () => void;
   onOpenTutorial: () => void;
   isGeneratingAll: boolean;
+  isAnyTtsRunning: boolean;
   generationProgress: string;
   batchSummary: { type: "success" | "partial" | "error"; text: string } | null;
+}
+
+function formatOverlapLabel(ms: number): string {
+  if (ms < 0) return `jeda ${Math.abs(ms)} ms`;
+  if (ms === 0) return "tanpa jeda";
+  return `tumpang tindih ${ms} ms`;
 }
 
 export function ScriptEditorTab({
@@ -59,22 +68,38 @@ export function ScriptEditorTab({
   onLoadSampleScript,
   onOpenTutorial,
   isGeneratingAll,
+  isAnyTtsRunning,
   generationProgress,
   batchSummary,
 }: ScriptEditorTabProps) {
   const [editorMode, setEditorMode] = useState<"cards" | "raw">("cards");
   const [rawDraft, setRawDraft] = useState("");
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<
+    "sample" | "apply-raw" | null
+  >(null);
 
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
+
+  // Hanya isi rawDraft saat editorMode berubah menjadi "raw" (tidak tertimpa generate di belakang layar)
   useEffect(() => {
     if (editorMode === "raw") {
-      setRawDraft(serializeLinesToRawScript(lines));
+      setRawDraft(serializeLinesToRawScript(linesRef.current));
+      setConfirmAction(null);
     }
-  }, [editorMode, lines]);
+  }, [editorMode]);
 
-  const uniqueSpeakers = Array.from(
-    new Set(lines.map((l) => l.speakerName.trim()).filter(Boolean))
-  );
+  // Daftar pembicara unik berdasarkan kunci ternormalisasi
+  const uniqueSpeakers: { key: string; displayName: string }[] = [];
+  const seenKeys = new Set<string>();
+  for (const line of lines) {
+    const key = normalizeSpeakerKey(line.speakerName);
+    if (key && !seenKeys.has(key)) {
+      seenKeys.add(key);
+      uniqueSpeakers.push({ key, displayName: line.speakerName.trim() });
+    }
+  }
 
   const selectedLineIndex = lines.findIndex((l) => l.id === selectedLineId);
   const selectedLine =
@@ -83,20 +108,53 @@ export function ScriptEditorTab({
     selectedLineIndex >= 0 ? selectedLineIndex : lines.length > 0 ? 0 : -1;
 
   const getActorForSpeaker = (speakerName: string): ActorProfile => {
-    const mappedId = speakerActorMap[speakerName];
-    return (
-      actors.find((a) => a.id === mappedId) ??
-      actors[0]
-    );
+    const key = normalizeSpeakerKey(speakerName);
+    const mappedId = speakerActorMap[key];
+    return actors.find((a) => a.id === mappedId) ?? actors[0];
   };
 
-  const handleApplyRawScript = () => {
-    const parsed = parseRawScriptToLines(rawDraft, lines);
+  // Deteksi dua pembicara berbeda yang memakai suara dasar (baseVoice) yang sama
+  const voiceUsageMap = new Map<string, string[]>();
+  for (const sp of uniqueSpeakers) {
+    const act = getActorForSpeaker(sp.displayName);
+    const list = voiceUsageMap.get(act.baseVoice) ?? [];
+    list.push(sp.displayName);
+    voiceUsageMap.set(act.baseVoice, list);
+  }
+  const duplicateVoiceWarnings = Array.from(voiceUsageMap.entries())
+    .filter(([, speakers]) => speakers.length > 1)
+    .map(([voice, speakers]) => `${speakers.join(" dan ")} (${voice})`);
+
+  const hasNonEmptyLines = lines.some((l) => l.rawText.trim().length > 0);
+
+  const requestLoadSample = () => {
+    if (hasNonEmptyLines) {
+      setConfirmAction("sample");
+      return;
+    }
+    onLoadSampleScript();
+  };
+
+  const executeApplyRawScript = () => {
+    const parsed = parseRawScriptToLines(
+      rawDraft,
+      lines,
+      Object.keys(speakerActorMap)
+    );
     onReplaceAllLines(parsed);
     if (parsed[0]) {
       onSelectLine(parsed[0].id);
     }
+    setConfirmAction(null);
     setEditorMode("cards");
+  };
+
+  const requestApplyRawScript = () => {
+    if (hasNonEmptyLines) {
+      setConfirmAction("apply-raw");
+      return;
+    }
+    executeApplyRawScript();
   };
 
   const handleInsertVocalization = (lineId: string, editorToken: string) => {
@@ -183,7 +241,7 @@ export function ScriptEditorTab({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={onLoadSampleScript}
+            onClick={requestLoadSample}
             className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg border border-white/[0.08] text-xs font-medium text-[#D1D5DB] hover:bg-white/[0.05] whitespace-nowrap transition-colors"
           >
             <FileText className="w-3.5 h-3.5 text-[#E5A93C]" />
@@ -199,6 +257,34 @@ export function ScriptEditorTab({
           </button>
         </div>
       </div>
+
+      {/* Konfirmasi Muat Contoh Dialog / Terapkan Naskah */}
+      {confirmAction === "sample" && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
+          <span>
+            Naskah yang ada sekarang akan diganti dengan contoh dialog 3 karakter. Lanjutkan?
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmAction(null);
+                onLoadSampleScript();
+              }}
+              className="px-3 py-1.5 rounded-md bg-[#E5A93C] text-[#0C0D10] text-xs font-semibold hover:bg-[#F0B84E]"
+            >
+              Ya, Ganti
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmAction(null)}
+              className="px-3 py-1.5 rounded-md border border-white/[0.15] text-xs text-[#E5E7EB] hover:bg-white/[0.06]"
+            >
+              Batal
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Progress Bar Berurutan Saat Generate Semua */}
       {isGeneratingAll && generationProgress && (
@@ -229,8 +315,8 @@ export function ScriptEditorTab({
 
       {/* Pemetaan Karakter ke Aktor */}
       {uniqueSpeakers.length > 0 && (
-        <div className="rounded-xl border border-white/[0.08] bg-[#191C23] p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div className="rounded-xl border border-white/[0.08] bg-[#191C23] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-display text-sm font-semibold text-[#F3F4F6]">
               Pemetaan Karakter ke Bank Aktor
             </h2>
@@ -239,20 +325,22 @@ export function ScriptEditorTab({
             </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {uniqueSpeakers.map((speaker) => {
-              const assignedActor = getActorForSpeaker(speaker);
+            {uniqueSpeakers.map(({ key, displayName }) => {
+              const assignedActor = getActorForSpeaker(displayName);
               return (
                 <div
-                  key={speaker}
+                  key={key}
                   className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-[#13151A] px-3 py-2"
                 >
                   <span className="text-xs font-semibold text-[#F3F4F6] truncate max-w-[110px]">
-                    {speaker}
+                    {displayName}
                   </span>
                   <select
-                    aria-label={`Pilih aktor untuk ${speaker}`}
+                    aria-label={`Pilih aktor untuk ${displayName}`}
                     value={assignedActor?.id ?? ""}
-                    onChange={(e) => onMapSpeakerActor(speaker, e.target.value)}
+                    onChange={(e) =>
+                      onMapSpeakerActor(displayName, e.target.value)
+                    }
                     className="min-w-0 flex-1 rounded-md border border-white/[0.1] bg-[#0C0D10] px-2.5 py-1.5 text-xs text-[#E5E7EB] focus:border-[#E5A93C] focus:outline-none"
                   >
                     {actors.map((actor) => (
@@ -265,6 +353,15 @@ export function ScriptEditorTab({
               );
             })}
           </div>
+
+          {duplicateVoiceWarnings.length > 0 && (
+            <div className="flex items-start gap-2 text-[11px] text-amber-300">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+              <span>
+                Perhatian: Pembicara berbeda memakai suara dasar yang sama ({duplicateVoiceWarnings.join("; ")}). Ganti aktor salah satu karakter jika ingin suara terdengar berbeda.
+              </span>
+            </div>
+          )}
         </div>
       )}
 
@@ -289,6 +386,31 @@ export function ScriptEditorTab({
                 placeholder={`Contoh:\nPak Budi: Kopi satu lagi ya!\nBu Ratna: [Menghela napas] Sebentar, lagi diseduh.`}
                 className="w-full rounded-lg border border-white/[0.08] bg-[#0C0D10] p-3.5 font-sans text-sm leading-relaxed text-[#F3F4F6] placeholder-[#6B7280] focus:border-[#E5A93C] focus:outline-none"
               />
+
+              {confirmAction === "apply-raw" && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100">
+                  <span>
+                    Terapkan naskah teks ini ke kartu baris? Baris yang teksnya berubah akan disetel ulang audionya.
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={executeApplyRawScript}
+                      className="px-3 py-1.5 rounded-md bg-[#E5A93C] text-[#0C0D10] text-xs font-semibold hover:bg-[#F0B84E]"
+                    >
+                      Ya, Terapkan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmAction(null)}
+                      className="px-3 py-1.5 rounded-md border border-white/[0.15] text-xs text-[#E5E7EB]"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <span className="font-mono tabular-nums text-xs text-[#9CA3AF]">
                   {
@@ -302,14 +424,17 @@ export function ScriptEditorTab({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setEditorMode("cards")}
+                    onClick={() => {
+                      setConfirmAction(null);
+                      setEditorMode("cards");
+                    }}
                     className="min-h-[40px] px-3.5 py-2 rounded-lg border border-white/[0.08] text-xs font-medium text-[#D1D5DB] hover:bg-white/[0.05]"
                   >
                     Batal
                   </button>
                   <button
                     type="button"
-                    onClick={handleApplyRawScript}
+                    onClick={requestApplyRawScript}
                     className="min-h-[40px] px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0C0D10] text-xs font-semibold hover:bg-[#F0B84E]"
                   >
                     Terapkan ke Kartu Baris
@@ -346,6 +471,7 @@ export function ScriptEditorTab({
             lines.map((line, index) => {
               const actor = getActorForSpeaker(line.speakerName);
               const isSelected = selectedLine?.id === line.id;
+              const stale = isLineStale(line, actor);
               const byteStats = buildDirectorPromptParts(line, actor);
               const nearScriptLimit = byteStats.scriptBytes > WARNING_SCRIPT_BYTES;
               const overScriptLimit = byteStats.scriptBytes > MAX_SCRIPT_BYTES;
@@ -355,19 +481,19 @@ export function ScriptEditorTab({
 
               return (
                 <div key={line.id} className="space-y-2.5">
-                  {/* Pengatur Overlap Speech di antara dua baris */}
+                  {/* Pengatur Jeda / Overlap Speech di antara dua baris */}
                   {index > 0 && (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/[0.06] bg-[#13151A] px-3.5 py-2">
                       <span className="text-[11px] font-medium text-[#9CA3AF]">
-                        Tumpang tindih dengan baris #{String(index).padStart(2, "0")}
+                        Jeda / Tumpang tindih dengan baris #{String(index).padStart(2, "0")}
                       </span>
-                      <div className="flex items-center gap-3 flex-1 sm:flex-initial sm:min-w-[240px]">
+                      <div className="flex items-center gap-3 flex-1 sm:flex-initial sm:min-w-[280px]">
                         <input
                           type="range"
-                          min={0}
+                          min={-1500}
                           max={1500}
                           step={50}
-                          aria-label={`Tumpang tindih baris ${index + 1}`}
+                          aria-label={`Jeda atau tumpang tindih baris ${index + 1}`}
                           value={line.overlapMs}
                           onChange={(e) =>
                             onUpdateLine(line.id, {
@@ -376,8 +502,8 @@ export function ScriptEditorTab({
                           }
                           className="studio-range flex-1"
                         />
-                        <span className="font-mono tabular-nums text-xs text-[#E5A93C] w-[66px] text-right shrink-0">
-                          {line.overlapMs} ms
+                        <span className="font-mono tabular-nums text-xs text-[#E5A93C] min-w-[138px] text-right shrink-0">
+                          {formatOverlapLabel(line.overlapMs)}
                         </span>
                       </div>
                     </div>
@@ -437,9 +563,7 @@ export function ScriptEditorTab({
                         <button
                           type="button"
                           disabled={
-                            line.status === "generating" ||
-                            !line.rawText.trim() ||
-                            isGeneratingAll
+                            isAnyTtsRunning || !line.rawText.trim()
                           }
                           onClick={() => onPreviewSingleLine(line.id)}
                           className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg border border-[#E5A93C]/40 bg-[#E5A93C]/10 text-xs font-medium text-[#FDE68A] hover:bg-[#E5A93C]/20 disabled:opacity-45 whitespace-nowrap transition-colors"
@@ -481,7 +605,7 @@ export function ScriptEditorTab({
                       className="w-full rounded-lg border border-white/[0.08] bg-[#0C0D10] px-3 py-2.5 text-sm leading-relaxed text-[#F3F4F6] placeholder-[#6B7280] focus:border-[#E5A93C] focus:outline-none"
                     />
 
-                    {/* Hitungan Byte & Peringatan Batas */}
+                    {/* Hitungan Byte & Status Baris */}
                     <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                       <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-[#9CA3AF]">
                         <span
@@ -509,18 +633,27 @@ export function ScriptEditorTab({
                       </div>
 
                       <div className="flex items-center gap-2">
-                        {line.status === "done" && line.durationSec !== undefined && (
-                          <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span className="font-mono tabular-nums">
-                              Siap ({line.durationSec.toFixed(1)}d
-                              {line.chunksUsed && line.chunksUsed > 1
-                                ? `, ${line.chunksUsed} bagian`
-                                : ""}
-                              )
-                            </span>
+                        {line.status === "done" && stale && (
+                          <span className="inline-flex items-center gap-1 text-amber-300 font-medium">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                            <span>Usang, perlu generate ulang</span>
                           </span>
                         )}
+
+                        {line.status === "done" &&
+                          !stale &&
+                          line.durationSec !== undefined && (
+                            <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span className="font-mono tabular-nums">
+                                Siap ({line.durationSec.toFixed(1)}d
+                                {line.chunksUsed && line.chunksUsed > 1
+                                  ? `, ${line.chunksUsed} bagian`
+                                  : ""}
+                                )
+                              </span>
+                            </span>
+                          )}
                       </div>
                     </div>
 
@@ -555,7 +688,7 @@ export function ScriptEditorTab({
                         </div>
                         <button
                           type="button"
-                          disabled={isGeneratingAll}
+                          disabled={isAnyTtsRunning}
                           onClick={() => onPreviewSingleLine(line.id)}
                           className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-md border border-red-400/40 bg-red-500/20 text-xs font-semibold text-red-100 hover:bg-red-500/30 disabled:opacity-45 whitespace-nowrap shrink-0 transition-colors"
                         >
@@ -565,7 +698,8 @@ export function ScriptEditorTab({
                       </div>
                     )}
 
-                    {line.audioUrl && (
+                    {/* Sembunyikan pemutar audio lama bila baris sudah usang */}
+                    {line.status === "done" && !stale && line.audioUrl && (
                       <div
                         className="mt-3 pt-2.5 border-t border-white/[0.06]"
                         onClick={(e) => e.stopPropagation()}

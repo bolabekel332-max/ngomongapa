@@ -1,10 +1,11 @@
-import { Loader2, Mic2, Sparkles, Users, Volume2 } from "lucide-react";
+import { Loader2, Mic2, Sparkles, Square, Users, Volume2 } from "lucide-react";
 import type { MainTabId } from "../types/studio";
 
 interface TopBarProps {
   activeTab: MainTabId;
   onSelectTab: (tab: MainTabId) => void;
   onGenerateAll: () => void;
+  onStopGenerateAll: () => void;
   isGeneratingAll: boolean;
   progressText?: string;
   hasLines: boolean;
@@ -22,6 +23,7 @@ export function TopBar({
   activeTab,
   onSelectTab,
   onGenerateAll,
+  onStopGenerateAll,
   isGeneratingAll,
   progressText,
   hasLines,
@@ -71,30 +73,41 @@ export function TopBar({
             })}
           </nav>
 
-          {/* Zona 3: 1 Tombol Aksi Utama */}
-          <div className="flex items-center shrink-0">
-            <button
-              type="button"
-              onClick={onGenerateAll}
-              disabled={isGeneratingAll || !hasLines}
-              className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0C0D10] text-xs md:text-sm font-semibold whitespace-nowrap shrink-0 hover:bg-[#F0B84E] active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FDE68A]"
-            >
-              {isGeneratingAll ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+          {/* Zona 3: 1 Tombol Aksi Utama (atau tombol Hentikan saat sedang generate) */}
+          <div className="flex items-center gap-2 shrink-0">
+            {isGeneratingAll ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono tabular-nums text-[#FDE68A] whitespace-nowrap">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E5A93C] shrink-0" />
                   <span>{progressText || "Memproses..."}</span>
-                </>
-              ) : (
+                </span>
+                <button
+                  type="button"
+                  onClick={onStopGenerateAll}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg border border-red-400/50 bg-red-500/20 text-red-100 text-xs md:text-sm font-semibold whitespace-nowrap shrink-0 hover:bg-red-500/30 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current shrink-0" />
+                  <span>Hentikan</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={onGenerateAll}
+                disabled={!hasLines}
+                className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0C0D10] text-xs md:text-sm font-semibold whitespace-nowrap shrink-0 hover:bg-[#F0B84E] active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FDE68A]"
+              >
                 <span>Generate Semua</span>
-              )}
-            </button>
+              </button>
+            )}
           </div>
         </div>
       </header>
 
-      {/* Navigasi Bawah Khusus HP (<= 15% tinggi layar gabungan dengan header) */}
+      {/* Navigasi Bawah Khusus HP dengan jarak aman iPhone */}
       <nav
         aria-label="Navigasi seluler"
+        style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-white/[0.08] bg-[#13151A]/95 backdrop-blur-md"
       >
         <div className="grid grid-cols-4 h-14">

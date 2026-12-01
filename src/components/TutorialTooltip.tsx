@@ -22,7 +22,7 @@ const TUTORIAL_STEPS = [
   {
     title: "3. Atur Panggung Adegan, Emosi & Vocalization",
     body: "Klik baris mana saja untuk membuka Panel Inspektor. Pilih suasana adegan (seperti Command the Room atau Overlap Speech), atur emosi beserta intensitasnya, dan sisipkan tag ekspresi seperti [Tertawa] atau [Berbisik].",
-    tip: "Gunakan penggeser Tumpang Tindih (0–1500 ms) di antara baris untuk membuat obrolan saling menyela.",
+    tip: "Gunakan penggeser Jeda / Tumpang tindih (-1500 hingga +1500 ms) di antara baris untuk memberi jeda napas atau membuat obrolan saling menyela.",
   },
   {
     title: "4. Uji Baris Lalu Generate Semua",

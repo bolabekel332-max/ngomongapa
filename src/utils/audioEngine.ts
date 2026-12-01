@@ -1,6 +1,6 @@
 import type { DialogueLine, MixedResult, MixedTimelineItem } from "../types/studio";
 
-export const SAMPLE_RATE = 24000;
+export const DEFAULT_SAMPLE_RATE = 24000;
 export const NUM_CHANNELS = 1;
 export const BITS_PER_SAMPLE = 16;
 
@@ -12,6 +12,17 @@ function base64ToUint8Array(base64: string): Uint8Array {
     bytes[i] = binaryString.charCodeAt(i);
   }
   return bytes;
+}
+
+export function parseSampleRateFromMimeType(mimeType?: string): number {
+  if (!mimeType) return DEFAULT_SAMPLE_RATE;
+  const match = mimeType.match(/rate=(\d+)/i);
+  if (!match) return DEFAULT_SAMPLE_RATE;
+  const parsed = Number(match[1]);
+  if (!Number.isFinite(parsed) || parsed < 8000 || parsed > 192000) {
+    return DEFAULT_SAMPLE_RATE;
+  }
+  return Math.round(parsed);
 }
 
 function isWavHeaderPresent(bytes: Uint8Array): boolean {
@@ -28,11 +39,24 @@ function isWavHeaderPresent(bytes: Uint8Array): boolean {
   );
 }
 
+export function readWavSampleRate(bytes: Uint8Array): number {
+  if (!isWavHeaderPresent(bytes)) return DEFAULT_SAMPLE_RATE;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const rate = view.getUint32(24, true);
+  if (!Number.isFinite(rate) || rate < 8000 || rate > 192000) {
+    return DEFAULT_SAMPLE_RATE;
+  }
+  return rate;
+}
+
 /**
- * Membungkus PCM mentah 24000 Hz, 16-bit, mono dengan header WAV 44-byte.
+ * Membungkus PCM mentah 16-bit mono dengan header WAV 44-byte sesuai sampleRate.
  * Jika respons sudah ber-header RIFF/WAV, langsung dikembalikan apa adanya.
  */
-export function wrapPcmWithWavHeader(pcmBytes: Uint8Array): Uint8Array {
+export function wrapPcmWithWavHeader(
+  pcmBytes: Uint8Array,
+  sampleRate = DEFAULT_SAMPLE_RATE
+): Uint8Array {
   if (isWavHeaderPresent(pcmBytes)) {
     return pcmBytes;
   }
@@ -47,7 +71,7 @@ export function wrapPcmWithWavHeader(pcmBytes: Uint8Array): Uint8Array {
     }
   };
 
-  const byteRate = (SAMPLE_RATE * NUM_CHANNELS * BITS_PER_SAMPLE) / 8;
+  const byteRate = (sampleRate * NUM_CHANNELS * BITS_PER_SAMPLE) / 8;
   const blockAlign = (NUM_CHANNELS * BITS_PER_SAMPLE) / 8;
 
   writeString(0, "RIFF");
@@ -57,7 +81,7 @@ export function wrapPcmWithWavHeader(pcmBytes: Uint8Array): Uint8Array {
   view.setUint32(16, 16, true); // PCM chunk size
   view.setUint16(20, 1, true); // PCM format = 1
   view.setUint16(22, NUM_CHANNELS, true);
-  view.setUint32(24, SAMPLE_RATE, true);
+  view.setUint32(24, sampleRate, true);
   view.setUint32(28, byteRate, true);
   view.setUint16(32, blockAlign, true);
   view.setUint16(34, BITS_PER_SAMPLE, true);
@@ -73,7 +97,6 @@ export function extractPcmFromAudioBytes(bytes: Uint8Array): Uint8Array {
   if (!isWavHeaderPresent(bytes)) {
     return bytes;
   }
-  // Cari chunk "data" agar aman meski ada subchunk tambahan
   let offset = 12;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   while (offset + 8 <= bytes.length) {
@@ -92,9 +115,17 @@ export function extractPcmFromAudioBytes(bytes: Uint8Array): Uint8Array {
   return bytes.slice(44);
 }
 
-export function base64AudioToWavBytes(base64Audio: string): Uint8Array {
+export function base64AudioToWavBytes(
+  base64Audio: string,
+  mimeType?: string
+): { wavBytes: Uint8Array; sampleRate: number } {
   const raw = base64ToUint8Array(base64Audio);
-  return wrapPcmWithWavHeader(raw);
+  const parsedRate = parseSampleRateFromMimeType(mimeType);
+  const wavBytes = wrapPcmWithWavHeader(raw, parsedRate);
+  const actualRate = isWavHeaderPresent(wavBytes)
+    ? readWavSampleRate(wavBytes)
+    : parsedRate;
+  return { wavBytes, sampleRate: actualRate };
 }
 
 function bytesToInt16Array(pcmBytes: Uint8Array): Int16Array {
@@ -124,13 +155,16 @@ function int16ArrayToBytes(samples: Int16Array): Uint8Array {
  * Memangkas senyap berlebih di batas sambungan internal (menjaga jeda napas ~40ms)
  * dan menyambung dengan micro-crossfade 12ms agar bebas bunyi klik atau jeda aneh.
  */
-function spliceInt16SegmentsCleanly(segments: Int16Array[]): Int16Array {
+function spliceInt16SegmentsCleanly(
+  segments: Int16Array[],
+  sampleRate: number
+): Int16Array {
   if (segments.length === 0) return new Int16Array(0);
   if (segments.length === 1) return segments[0];
 
-  const SILENCE_THRESHOLD = 180; // ~ -45 dBFS
-  const KEEP_EDGE_SAMPLES = Math.round(SAMPLE_RATE * 0.04); // 40ms napas natural
-  const CROSSFADE_SAMPLES = Math.round(SAMPLE_RATE * 0.012); // 12ms anti-klik
+  const SILENCE_THRESHOLD = 180;
+  const KEEP_EDGE_SAMPLES = Math.round(sampleRate * 0.04);
+  const CROSSFADE_SAMPLES = Math.round(sampleRate * 0.012);
 
   const trimmed = segments.map((seg, idx) => {
     let start = 0;
@@ -203,18 +237,28 @@ function spliceInt16SegmentsCleanly(segments: Int16Array[]): Int16Array {
   return merged;
 }
 
-export function concatenateWavSegments(wavList: Uint8Array[]): Uint8Array {
+export function concatenateWavSegments(
+  wavList: Uint8Array[],
+  sampleRate = DEFAULT_SAMPLE_RATE
+): Uint8Array {
   if (wavList.length === 1) return wavList[0];
+  const resolvedRate = wavList[0]
+    ? readWavSampleRate(wavList[0])
+    : sampleRate;
   const sampleSegments = wavList.map((wav) =>
     bytesToInt16Array(extractPcmFromAudioBytes(wav))
   );
-  const splicedSamples = spliceInt16SegmentsCleanly(sampleSegments);
-  return wrapPcmWithWavHeader(int16ArrayToBytes(splicedSamples));
+  const splicedSamples = spliceInt16SegmentsCleanly(
+    sampleSegments,
+    resolvedRate
+  );
+  return wrapPcmWithWavHeader(int16ArrayToBytes(splicedSamples), resolvedRate);
 }
 
 export function estimateWavDurationSec(wavBytes: Uint8Array): number {
+  const sampleRate = readWavSampleRate(wavBytes);
   const pcm = extractPcmFromAudioBytes(wavBytes);
-  const bytesPerSecond = (SAMPLE_RATE * NUM_CHANNELS * BITS_PER_SAMPLE) / 8;
+  const bytesPerSecond = (sampleRate * NUM_CHANNELS * BITS_PER_SAMPLE) / 8;
   return pcm.byteLength / bytesPerSecond;
 }
 
@@ -225,7 +269,10 @@ export function createWavBlobUrl(wavBytes: Uint8Array): string {
   return URL.createObjectURL(blob);
 }
 
-function encodeAudioBufferToWav(audioBuffer: AudioBuffer): Uint8Array {
+function encodeAudioBufferToWav(
+  audioBuffer: AudioBuffer,
+  sampleRate: number
+): Uint8Array {
   const channelData = audioBuffer.getChannelData(0);
   const pcmBytes = new Uint8Array(channelData.length * 2);
   const view = new DataView(pcmBytes.buffer);
@@ -236,99 +283,202 @@ function encodeAudioBufferToWav(audioBuffer: AudioBuffer): Uint8Array {
     view.setInt16(i * 2, Math.round(int16), true);
   }
 
-  return wrapPcmWithWavHeader(pcmBytes);
+  return wrapPcmWithWavHeader(pcmBytes, sampleRate);
+}
+
+function resampleFloat32Linear(
+  input: Float32Array,
+  fromRate: number,
+  toRate: number
+): Float32Array {
+  if (fromRate === toRate || input.length === 0) return input;
+  const ratio = fromRate / toRate;
+  const outLength = Math.max(1, Math.round(input.length / ratio));
+  const out = new Float32Array(outLength);
+  for (let i = 0; i < outLength; i++) {
+    const srcPos = i * ratio;
+    const idx = Math.floor(srcPos);
+    const frac = srcPos - idx;
+    const s0 = input[Math.min(idx, input.length - 1)];
+    const s1 = input[Math.min(idx + 1, input.length - 1)];
+    out[i] = s0 + (s1 - s0) * frac;
+  }
+  return out;
 }
 
 /**
- * Menggabungkan seluruh baris audio menggunakan Web Audio API OfflineAudioContext
- * dengan dukungan Overlap Speech (0 - 1500 ms) antarbaris di browser.
+ * Memangkas keheningan di awal dan akhir baris (ambang ~180 Int16)
+ * sambil menyisakan margin 30 ms untuk proses mixing.
+ */
+function trimEdgeSilenceForMix(
+  samples: Float32Array,
+  sampleRate: number
+): Float32Array {
+  if (samples.length === 0) return samples;
+  const THRESHOLD = 180 / 32768;
+  const MARGIN = Math.round(sampleRate * 0.03); // 30 ms
+
+  let firstLoud = 0;
+  while (firstLoud < samples.length && Math.abs(samples[firstLoud]) < THRESHOLD) {
+    firstLoud++;
+  }
+  if (firstLoud >= samples.length) {
+    // Seluruh klip sangat pelan: kembalikan potongan singkat apa adanya
+    return samples;
+  }
+
+  let lastLoud = samples.length - 1;
+  while (lastLoud > firstLoud && Math.abs(samples[lastLoud]) < THRESHOLD) {
+    lastLoud--;
+  }
+
+  const start = Math.max(0, firstLoud - MARGIN);
+  const end = Math.min(samples.length, lastLoud + 1 + MARGIN);
+  return samples.slice(start, end);
+}
+
+/**
+ * Menormalkan puncak ke sekitar -3 dBFS tanpa menaikkan lebih dari +6 dB.
+ */
+function normalizePeakForMix(samples: Float32Array): Float32Array {
+  if (samples.length === 0) return samples;
+  const TARGET_PEAK = Math.pow(10, -3 / 20); // ~0.7079 (-3 dBFS)
+  const MAX_BOOST_GAIN = Math.pow(10, 6 / 20); // ~1.995 (+6 dB)
+
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const abs = Math.abs(samples[i]);
+    if (abs > peak) peak = abs;
+  }
+  if (peak < 1e-5) return samples;
+
+  const gain = Math.min(MAX_BOOST_GAIN, TARGET_PEAK / peak);
+  if (Math.abs(gain - 1) < 0.01) return samples;
+
+  const out = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    out[i] = Math.max(-1, Math.min(1, samples[i] * gain));
+  }
+  return out;
+}
+
+export interface MixLineInput {
+  line: DialogueLine;
+  lineNumber: number;
+}
+
+/**
+ * Menggabungkan baris audio yang siap (done & tidak usang) dengan Web Audio API OfflineAudioContext:
+ * - Pangkas hening awal/akhir (margin 30 ms) khusus mixing
+ * - Normalisasi puncak ke -3 dBFS (maks +6 dB) + DynamicsCompressorNode anti-clipping
+ * - Mendukung jeda (-1500 ms) hingga tumpang tindih (+1500 ms)
+ * - Resample otomatis jika sample rate antar baris berbeda
  */
 export async function mixDialogueLinesWithOverlap(
-  lines: DialogueLine[]
+  entries: MixLineInput[]
 ): Promise<MixedResult> {
-  const readyLines = lines.filter(
-    (l): l is DialogueLine & { audioWavBytes: Uint8Array } =>
-      l.status === "done" && Boolean(l.audioWavBytes)
+  const readyEntries = entries.filter(
+    (entry): entry is { line: DialogueLine & { audioWavBytes: Uint8Array }; lineNumber: number } =>
+      entry.line.status === "done" && Boolean(entry.line.audioWavBytes)
   );
 
-  if (readyLines.length === 0) {
+  if (readyEntries.length === 0) {
     throw new Error("Belum ada baris audio yang siap digabungkan.");
   }
 
-  // Decode WAV bytes ke AudioBuffer memakai AudioContext sementara
-  const TempCtx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext: typeof AudioContext })
-      .webkitAudioContext;
-  const decodeCtx = new TempCtx({ sampleRate: SAMPLE_RATE });
+  const targetRate = readWavSampleRate(readyEntries[0].line.audioWavBytes);
 
-  try {
-    const decodedBuffers: AudioBuffer[] = [];
-    for (const line of readyLines) {
-      const copyBuffer = new Uint8Array(line.audioWavBytes.byteLength);
-      copyBuffer.set(line.audioWavBytes);
-      const decoded = await decodeCtx.decodeAudioData(copyBuffer.buffer);
-      decodedBuffers.push(decoded);
+  const preparedSignals: Float32Array[] = readyEntries.map(({ line }) => {
+    const lineRate = line.sampleRate || readWavSampleRate(line.audioWavBytes);
+    const int16 = bytesToInt16Array(extractPcmFromAudioBytes(line.audioWavBytes));
+    const rawFloat = new Float32Array(int16.length);
+    for (let i = 0; i < int16.length; i++) {
+      rawFloat[i] = int16[i] / 32768;
     }
+    const resampled = resampleFloat32Linear(rawFloat, lineRate, targetRate);
+    const trimmed = trimEdgeSilenceForMix(resampled, targetRate);
+    return normalizePeakForMix(trimmed);
+  });
 
-    const timeline: MixedTimelineItem[] = [];
-    let prevEndSec = 0;
-    let maxEndSec = 0;
+  const timeline: MixedTimelineItem[] = [];
+  let prevStartSec = 0;
+  let prevEndSec = 0;
+  let maxEndSec = 0;
 
-    readyLines.forEach((line, idx) => {
-      const buf = decodedBuffers[idx];
-      const clampedOverlapMs = Math.min(1500, Math.max(0, line.overlapMs));
-      const overlapSec = idx === 0 ? 0 : clampedOverlapMs / 1000;
-      const startSec =
-        idx === 0
-          ? 0
-          : overlapSec === 0
-          ? Math.max(prevEndSec, maxEndSec)
-          : Math.max(0, prevEndSec - overlapSec);
-      const endSec = startSec + buf.duration;
+  readyEntries.forEach(({ line, lineNumber }, idx) => {
+    const sig = preparedSignals[idx];
+    const durationSec = sig.length / targetRate;
+    const clampedOverlapMs = Math.min(1500, Math.max(-1500, line.overlapMs));
+    const deltaSec = idx === 0 ? 0 : clampedOverlapMs / 1000;
 
-      timeline.push({
-        lineId: line.id,
-        speakerName: line.speakerName,
-        startSec,
-        endSec,
-        durationSec: buf.duration,
-        overlapMs: idx === 0 ? 0 : clampedOverlapMs,
-      });
+    // Nilai positif = tumpang tindih, nilai negatif = jeda hening, 0 = tepat setelah baris sebelumnya
+    const anchorEnd = deltaSec <= 0 ? Math.max(prevEndSec, maxEndSec) : prevEndSec;
+    const startSec =
+      idx === 0
+        ? 0
+        : Math.max(0, prevStartSec, anchorEnd - deltaSec);
+    const endSec = startSec + durationSec;
 
-      prevEndSec = endSec;
-      if (endSec > maxEndSec) {
-        maxEndSec = endSec;
-      }
+    timeline.push({
+      lineId: line.id,
+      lineNumber,
+      speakerName: line.speakerName,
+      startSec,
+      endSec,
+      durationSec,
+      overlapMs: idx === 0 ? 0 : clampedOverlapMs,
     });
 
-    const totalSamples = Math.max(1, Math.ceil(maxEndSec * SAMPLE_RATE));
-    const offlineCtx = new OfflineAudioContext(
-      NUM_CHANNELS,
-      totalSamples,
-      SAMPLE_RATE
-    );
+    prevStartSec = startSec;
+    prevEndSec = endSec;
+    if (endSec > maxEndSec) {
+      maxEndSec = endSec;
+    }
+  });
 
-    timeline.forEach((item, idx) => {
-      const source = offlineCtx.createBufferSource();
-      source.buffer = decodedBuffers[idx];
-      source.connect(offlineCtx.destination);
-      source.start(item.startSec);
-    });
+  const totalSamples = Math.max(1, Math.ceil(maxEndSec * targetRate));
+  const offlineCtx = new OfflineAudioContext(
+    NUM_CHANNELS,
+    totalSamples,
+    targetRate
+  );
 
-    const renderedBuffer = await offlineCtx.startRendering();
-    const mixedWav = encodeAudioBufferToWav(renderedBuffer);
-    const audioUrl = createWavBlobUrl(mixedWav);
+  // Kompresor + master gain 0.88 mencegah distorsi saat dua suara bertumpuk
+  const compressor = offlineCtx.createDynamicsCompressor();
+  compressor.threshold.value = -6;
+  compressor.knee.value = 12;
+  compressor.ratio.value = 4;
+  compressor.attack.value = 0.003;
+  compressor.release.value = 0.15;
 
-    return {
-      wavBytes: mixedWav,
-      audioUrl,
-      totalDurationSec: renderedBuffer.duration,
-      timeline,
-    };
-  } finally {
-    await decodeCtx.close().catch(() => undefined);
-  }
+  const masterGain = offlineCtx.createGain();
+  masterGain.gain.value = 0.88;
+
+  compressor.connect(masterGain);
+  masterGain.connect(offlineCtx.destination);
+
+  timeline.forEach((item, idx) => {
+    const sig = preparedSignals[idx];
+    if (sig.length === 0) return;
+    const audioBuf = offlineCtx.createBuffer(1, sig.length, targetRate);
+    audioBuf.copyToChannel(sig as Float32Array<ArrayBuffer>, 0);
+
+    const source = offlineCtx.createBufferSource();
+    source.buffer = audioBuf;
+    source.connect(compressor);
+    source.start(item.startSec);
+  });
+
+  const renderedBuffer = await offlineCtx.startRendering();
+  const mixedWav = encodeAudioBufferToWav(renderedBuffer, targetRate);
+  const audioUrl = createWavBlobUrl(mixedWav);
+
+  return {
+    wavBytes: mixedWav,
+    audioUrl,
+    totalDurationSec: renderedBuffer.duration,
+    timeline,
+  };
 }
 
 export function triggerWavDownload(wavBytes: Uint8Array, filename: string): void {

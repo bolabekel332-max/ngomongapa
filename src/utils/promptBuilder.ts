@@ -175,6 +175,24 @@ export function buildDirectorPromptParts(
   };
 }
 
+export function normalizeSpeakerKey(name: string): string {
+  return name.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function splitSentencesSafariSafe(paragraph: string): string[] {
+  const parts = paragraph.split(/([.!?…]+)\s+/);
+  const sentences: string[] = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const body = parts[i] ?? "";
+    const punct = parts[i + 1] ?? "";
+    const combined = `${body}${punct}`.trim();
+    if (combined) {
+      sentences.push(combined);
+    }
+  }
+  return sentences.length > 0 ? sentences : [paragraph.trim()].filter(Boolean);
+}
+
 /**
  * Memecah teks panjang agar setiap potongan memenuhi batas 4.000 byte teks
  * dan 8.000 byte total (termasuk blok arahan).
@@ -220,8 +238,8 @@ export function splitScriptForLimits(
       continue;
     }
 
-    // Pecah per kalimat
-    const sentences = para.split(/(?<=[.!?…])\s+/);
+    // Pecah per kalimat (kompatibel Safari iOS < 16.4 tanpa lookbehind)
+    const sentences = splitSentencesSafariSafe(para);
     for (const sentence of sentences) {
       const sentCandidate = current ? `${current} ${sentence}` : sentence;
       if (getUtf8ByteLength(sentCandidate) <= maxChunkBytes) {
@@ -259,7 +277,7 @@ export function computeLineCacheKey(
   actor: ActorProfile
 ): string {
   const payload = JSON.stringify({
-    rawText: line.rawText.trim(),
+    rawText: stripSpeakerPrefix(line.rawText, line.speakerName),
     voice: actor.baseVoice,
     age: actor.age,
     accent: actor.accent,
@@ -279,9 +297,33 @@ export function computeLineCacheKey(
   return `line-${(hash >>> 0).toString(16)}`;
 }
 
+export function isLineStale(
+  line: DialogueLine,
+  actor: ActorProfile
+): boolean {
+  if (line.status !== "done") return false;
+  return line.cacheKey !== computeLineCacheKey(line, actor);
+}
+
+function isValidSpeakerCandidate(
+  candidate: string,
+  knownSpeakers: Set<string>
+): boolean {
+  const normalized = normalizeSpeakerKey(candidate);
+  if (!normalized) return false;
+  if (knownSpeakers.has(normalized)) return true;
+  if (candidate.length > 24) return false;
+  const words = candidate.trim().split(/\s+/);
+  if (words.length > 3) return false;
+  if (/[,.!?;[\]()]/.test(candidate)) return false;
+  if (/^\d+$/.test(candidate.trim())) return false;
+  return true;
+}
+
 export function parseRawScriptToLines(
   rawScript: string,
-  existingLines: DialogueLine[]
+  existingLines: DialogueLine[],
+  knownMapSpeakers: string[] = []
 ): DialogueLine[] {
   const rawRows = rawScript
     .split(/\r?\n/)
@@ -290,39 +332,90 @@ export function parseRawScriptToLines(
 
   const defaultScene = SCENE_PRESETS[0];
 
-  return rawRows.map((row, idx) => {
+  const knownSpeakers = new Set<string>();
+  for (const l of existingLines) {
+    const k = normalizeSpeakerKey(l.speakerName);
+    if (k) knownSpeakers.add(k);
+  }
+  for (const s of knownMapSpeakers) {
+    const k = normalizeSpeakerKey(s);
+    if (k) knownSpeakers.add(k);
+  }
+
+  const parsedRows = rawRows.map((row) => {
     const colonIdx = row.indexOf(":");
     let speakerName = "Narator";
     let rawText = row;
 
-    if (colonIdx > 0 && colonIdx <= 36) {
+    if (colonIdx > 0) {
       const possibleSpeaker = row.slice(0, colonIdx).trim();
       const possibleText = row.slice(colonIdx + 1).trim();
-      if (possibleSpeaker && possibleText) {
+      if (
+        possibleSpeaker &&
+        possibleText &&
+        isValidSpeakerCandidate(possibleSpeaker, knownSpeakers)
+      ) {
         speakerName = possibleSpeaker;
         rawText = possibleText;
       }
     }
+    return { speakerName, rawText };
+  });
 
-    const prev = existingLines[idx];
-    if (prev) {
+  const usedOldIndices = new Set<number>();
+  const results: Array<DialogueLine | null> = new Array(parsedRows.length).fill(null);
+
+  // (a) Cocokkan persis speakerName + rawText terlebih dahulu (tiap baris lama maks 1x)
+  parsedRows.forEach((parsed, newIdx) => {
+    const matchIdx = existingLines.findIndex(
+      (old, oldIdx) =>
+        !usedOldIndices.has(oldIdx) &&
+        old.speakerName.trim() === parsed.speakerName.trim() &&
+        old.rawText.trim() === parsed.rawText.trim()
+    );
+    if (matchIdx >= 0) {
+      usedOldIndices.add(matchIdx);
+      results[newIdx] = existingLines[matchIdx];
+    }
+  });
+
+  // (b) & (c) Untuk yang belum cocok: cek indeks sama dengan pembicara sama, atau buat baris baru
+  return parsedRows.map((parsed, idx) => {
+    const exactReuse = results[idx];
+    if (exactReuse) return exactReuse;
+
+    const oldAtSameIdx = existingLines[idx];
+    if (
+      oldAtSameIdx &&
+      !usedOldIndices.has(idx) &&
+      normalizeSpeakerKey(oldAtSameIdx.speakerName) ===
+        normalizeSpeakerKey(parsed.speakerName)
+    ) {
+      usedOldIndices.add(idx);
       return {
-        ...prev,
-        speakerName,
-        rawText,
+        id: oldAtSameIdx.id,
+        speakerName: parsed.speakerName,
+        rawText: parsed.rawText,
+        sceneId: oldAtSameIdx.sceneId,
+        customSceneText: oldAtSameIdx.customSceneText,
+        customDirectorNotes: oldAtSameIdx.customDirectorNotes,
+        emotion: oldAtSameIdx.emotion,
+        emotionIntensity: oldAtSameIdx.emotionIntensity,
+        overlapMs: oldAtSameIdx.overlapMs,
+        status: "idle",
       };
     }
 
     return {
       id: `line-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-      speakerName,
-      rawText,
+      speakerName: parsed.speakerName,
+      rawText: parsed.rawText,
       sceneId: defaultScene.id,
       customSceneText: defaultScene.scenePrompt,
       customDirectorNotes: defaultScene.directorNotes,
       emotion: "netral",
       emotionIntensity: 50,
-      overlapMs: idx === 0 ? 0 : 120,
+      overlapMs: idx === 0 ? 0 : -200,
       status: "idle",
     };
   });

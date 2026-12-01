@@ -30,6 +30,7 @@ export function DirectorInspector({
   onCloseMobile,
 }: DirectorInspectorProps) {
   const [showRawPreview, setShowRawPreview] = useState(false);
+  const [pendingSceneId, setPendingSceneId] = useState<string | null>(null);
 
   if (!line) {
     return (
@@ -51,13 +52,27 @@ export function DirectorInspector({
     ? buildDirectorPromptParts(line, actor)
     : null;
 
-  const handleSelectScene = (sceneId: string) => {
+  const isSceneTextEdited =
+    line.customSceneText.trim() !== activeScenePreset.scenePrompt.trim() ||
+    line.customDirectorNotes.trim() !== activeScenePreset.directorNotes.trim();
+
+  const applyScenePreset = (sceneId: string) => {
     const preset = getScenePresetById(sceneId);
     onUpdateLine(line.id, {
       sceneId: preset.id,
       customSceneText: preset.scenePrompt,
       customDirectorNotes: preset.directorNotes,
     });
+    setPendingSceneId(null);
+  };
+
+  const handleSelectScene = (sceneId: string) => {
+    if (sceneId === line.sceneId) return;
+    if (isSceneTextEdited) {
+      setPendingSceneId(sceneId);
+      return;
+    }
+    applyScenePreset(sceneId);
   };
 
   const handleResetSceneText = () => {
@@ -65,7 +80,12 @@ export function DirectorInspector({
       customSceneText: activeScenePreset.scenePrompt,
       customDirectorNotes: activeScenePreset.directorNotes,
     });
+    setPendingSceneId(null);
   };
+
+  const pendingScenePreset = pendingSceneId
+    ? getScenePresetById(pendingSceneId)
+    : null;
 
   return (
     <div className="rounded-xl border border-white/[0.08] bg-[#191C23] p-4 md:p-5 space-y-5">
@@ -107,6 +127,31 @@ export function DirectorInspector({
             <span>Reset teks bawaan</span>
           </button>
         </div>
+
+        {pendingScenePreset && (
+          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-2 text-xs text-amber-100">
+            <p className="leading-relaxed">
+              Teks adegan atau arahan sudah Anda ubah. Timpa dengan bawaan{" "}
+              <strong>{pendingScenePreset.title}</strong>?
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => applyScenePreset(pendingScenePreset.id)}
+                className="px-3 py-1.5 rounded-md bg-[#E5A93C] text-[#0C0D10] text-xs font-semibold hover:bg-[#F0B84E]"
+              >
+                Ya, Timpa
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingSceneId(null)}
+                className="px-3 py-1.5 rounded-md border border-white/[0.15] text-xs text-[#E5E7EB] hover:bg-white/[0.06]"
+              >
+                Batal
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-1.5">
           {SCENE_PRESETS.map((preset) => {

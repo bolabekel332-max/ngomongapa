@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -7,6 +7,7 @@ import {
   Loader2,
   Play,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   UserPlus,
@@ -31,11 +32,13 @@ interface ActorBankTabProps {
   voicePreviewUrls: Record<string, string>;
   previewLoadingVoice: string | null;
   voicePreviewErrors: Record<string, string>;
+  isAnyTtsRunning: boolean;
   onPreviewVoice: (voiceName: string) => void;
   onUpdateVoiceNote: (voiceName: string, note: string) => void;
   onSaveActor: (actor: ActorProfile) => void;
   onDeleteActor: (actorId: string) => void;
   onRenameActor: (actorId: string, newName: string) => void;
+  onRestorePresets: () => number;
 }
 
 const DEFAULT_TRAITS: ActorTraits = {
@@ -45,17 +48,36 @@ const DEFAULT_TRAITS: ActorTraits = {
   emotionRange: 55,
 };
 
+function playVoicePreviewElement(voiceName: string) {
+  document
+    .querySelectorAll<HTMLAudioElement>("audio[data-voice-preview='true']")
+    .forEach((el) => {
+      if (el.id !== `voice-audio-${voiceName}`) {
+        el.pause();
+      }
+    });
+  const audioEl = document.getElementById(
+    `voice-audio-${voiceName}`
+  ) as HTMLAudioElement | null;
+  if (audioEl) {
+    audioEl.currentTime = 0;
+    audioEl.play().catch(() => undefined);
+  }
+}
+
 export function ActorBankTab({
   actors,
   voiceNotes,
   voicePreviewUrls,
   previewLoadingVoice,
   voicePreviewErrors,
+  isAnyTtsRunning,
   onPreviewVoice,
   onUpdateVoiceNote,
   onSaveActor,
   onDeleteActor,
   onRenameActor,
+  onRestorePresets,
 }: ActorBankTabProps) {
   // Builder State
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -73,8 +95,19 @@ export function ActorBankTab({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
 
-  // 30 Gemini voices search state
+  // 30 Gemini voices search state + auto-play on first generate
   const [voiceSearch, setVoiceSearch] = useState("");
+  const pendingAutoPlayVoiceRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const pending = pendingAutoPlayVoiceRef.current;
+    if (pending && voicePreviewUrls[pending]) {
+      pendingAutoPlayVoiceRef.current = null;
+      requestAnimationFrame(() => {
+        playVoicePreviewElement(pending);
+      });
+    }
+  }, [voicePreviewUrls]);
 
   const previewDraftActor: ActorProfile = {
     id: editingId || "draft",
@@ -110,18 +143,36 @@ export function ActorBankTab({
   const handleSubmitBuilder = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = name.trim() || "Aktor Tanpa Nama";
+    const existing = editingId
+      ? actors.find((a) => a.id === editingId)
+      : undefined;
     const id =
       editingId ??
       `actor-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    onSaveActor({
-      id,
-      name: cleanName,
-      baseVoice,
-      age,
-      accent,
-      traits,
-      personalNotes: personalNotes.trim(),
-    });
+
+    // Pertahankan isPreset & presetKey asli saat mengedit aktor yang sudah ada
+    const updatedActor: ActorProfile = existing
+      ? {
+          ...existing,
+          id,
+          name: cleanName,
+          baseVoice,
+          age,
+          accent,
+          traits: { ...traits },
+          personalNotes: personalNotes.trim(),
+        }
+      : {
+          id,
+          name: cleanName,
+          baseVoice,
+          age,
+          accent,
+          traits: { ...traits },
+          personalNotes: personalNotes.trim(),
+        };
+
+    onSaveActor(updatedActor);
     setBuilderSavedBanner(
       editingId
         ? `Perubahan pada "${cleanName}" disimpan.`
@@ -135,26 +186,20 @@ export function ActorBankTab({
 
   const handlePreviewVoice = (voiceName: string) => {
     if (voicePreviewUrls[voiceName]) {
-      // Hentikan pemutar contoh suara lain agar tidak bertumpuk
-      document
-        .querySelectorAll<HTMLAudioElement>("audio[data-voice-preview='true']")
-        .forEach((el) => {
-          if (el.id !== `voice-audio-${voiceName}`) {
-            el.pause();
-          }
-        });
-      const audioEl = document.getElementById(
-        `voice-audio-${voiceName}`
-      ) as HTMLAudioElement | null;
-      if (audioEl) {
-        audioEl.currentTime = 0;
-        audioEl.play().catch(() => undefined);
-      }
+      playVoicePreviewElement(voiceName);
       return;
     }
 
+    pendingAutoPlayVoiceRef.current = voiceName;
     onPreviewVoice(voiceName);
   };
+
+  const missingPresetsCount = DEFAULT_ACTOR_PRESETS.filter(
+    (p) =>
+      !actors.some(
+        (a) => a.id === p.id || (p.presetKey && a.presetKey === p.presetKey)
+      )
+  ).length;
 
   const filteredVoices = GEMINI_VOICES.filter((v) => {
     const q = voiceSearch.trim().toLowerCase();
@@ -413,7 +458,7 @@ export function ActorBankTab({
 
         {/* Daftar Aktor Tersimpan (localStorage) */}
         <div className="lg:col-span-5 rounded-xl border border-white/[0.08] bg-[#191C23] p-5 space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-white/[0.07]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/[0.07]">
             <div>
               <h2 className="font-display text-base font-semibold text-[#F3F4F6]">
                 Aktor Tersimpan ({actors.length})
@@ -422,6 +467,23 @@ export function ActorBankTab({
                 Tersimpan otomatis di penyimpanan browser Anda.
               </p>
             </div>
+            {missingPresetsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const restored = onRestorePresets();
+                  if (restored > 0) {
+                    setBuilderSavedBanner(
+                      `${restored} peran bawaan dipulihkan tanpa menghapus aktor buatan Anda.`
+                    );
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 rounded-lg border border-[#E5A93C]/40 bg-[#E5A93C]/10 text-[11px] font-medium text-[#FDE68A] hover:bg-[#E5A93C]/20 whitespace-nowrap"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Pulihkan 7 peran bawaan</span>
+              </button>
+            )}
           </div>
 
           <div className="space-y-2.5 max-h-[640px] overflow-y-auto pr-1">
@@ -565,7 +627,9 @@ export function ActorBankTab({
                     </button>
                     <button
                       type="button"
-                      disabled={isLoading}
+                      disabled={
+                        isLoading || (!audioUrl && isAnyTtsRunning)
+                      }
                       onClick={() => handlePreviewVoice(voiceName)}
                       className="inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 rounded-md border border-[#E5A93C]/40 bg-[#E5A93C]/10 text-[11px] font-medium text-[#FDE68A] hover:bg-[#E5A93C]/20 disabled:opacity-50 whitespace-nowrap"
                     >

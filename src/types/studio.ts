@@ -78,7 +78,7 @@ export interface DialogueLine {
   customDirectorNotes: string;
   emotion: EmotionId;
   emotionIntensity: number; // 0 to 100
-  /** Overlap terhadap baris sebelumnya dalam ms (0..1500) */
+  /** Jeda (<0) atau Tumpang tindih (>0) terhadap baris sebelumnya dalam ms (-1500..+1500) */
   overlapMs: number;
   status: LineStatus;
   errorMessage?: string;
@@ -87,10 +87,13 @@ export interface DialogueLine {
   durationSec?: number;
   cacheKey?: string;
   chunksUsed?: number;
+  mimeType?: string;
+  sampleRate?: number;
 }
 
 export interface MixedTimelineItem {
   lineId: string;
+  lineNumber: number;
   speakerName: string;
   startSec: number;
   endSec: number;
