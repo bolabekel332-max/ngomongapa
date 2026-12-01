@@ -1,0 +1,112 @@
+export type MainTabId = "editor" | "actors" | "results" | "clone";
+
+export type AgeCategory =
+  | "anak"
+  | "remaja"
+  | "anak muda"
+  | "dewasa"
+  | "paruh baya"
+  | "lansia";
+
+export type AccentOption =
+  | "Indonesia baku"
+  | "Jawa"
+  | "Sunda"
+  | "Betawi"
+  | "Batak"
+  | "Minang"
+  | "Bugis"
+  | "Medan";
+
+export type EmotionId =
+  | "netral"
+  | "senang"
+  | "sedih"
+  | "marah"
+  | "takut"
+  | "jijik"
+  | "kaget"
+  | "sinis"
+  | "lembut";
+
+export interface ActorTraits {
+  /** 0 = Berat/Dalam, 100 = Ringan/Tinggi */
+  weight: number;
+  /** 0 = Serak/Bertekstur, 100 = Halus/Bersih */
+  rasp: number;
+  /** 0 = Cepat/Sigap, 100 = Lambat/Santai */
+  pace: number;
+  /** 0 = Tenang/Datar, 100 = Emosional/Ekspresif */
+  emotionRange: number;
+}
+
+export interface ActorProfile {
+  id: string;
+  name: string;
+  baseVoice: string;
+  age: AgeCategory;
+  accent: AccentOption;
+  traits: ActorTraits;
+  personalNotes: string;
+  isPreset?: boolean;
+  presetKey?: string;
+}
+
+export interface ScenePreset {
+  id: string;
+  title: string;
+  subtitleId: string;
+  scenePrompt: string;
+  directorNotes: string;
+}
+
+export interface VocalizationTagDef {
+  id: string;
+  labelId: string;
+  editorToken: string;
+  modelToken: string;
+}
+
+export type LineStatus = "idle" | "generating" | "done" | "error";
+
+export interface DialogueLine {
+  id: string;
+  speakerName: string;
+  rawText: string;
+  sceneId: string;
+  customSceneText: string;
+  customDirectorNotes: string;
+  emotion: EmotionId;
+  emotionIntensity: number; // 0 to 100
+  /** Overlap terhadap baris sebelumnya dalam ms (0..1500) */
+  overlapMs: number;
+  status: LineStatus;
+  errorMessage?: string;
+  audioWavBytes?: Uint8Array;
+  audioUrl?: string;
+  durationSec?: number;
+  cacheKey?: string;
+  chunksUsed?: number;
+}
+
+export interface MixedTimelineItem {
+  lineId: string;
+  speakerName: string;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  overlapMs: number;
+}
+
+export interface MixedResult {
+  wavBytes: Uint8Array;
+  audioUrl: string;
+  totalDurationSec: number;
+  timeline: MixedTimelineItem[];
+}
+
+export interface VoiceCloneProviderStatus {
+  supported: boolean;
+  providerName: string;
+  reasonId: string;
+}

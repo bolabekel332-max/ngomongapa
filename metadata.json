@@ -1,0 +1,8 @@
+{
+  "name": "Ruang Sutradara Suara",
+  "description": "Studio penyutradaraan suara AI berbahasa Indonesia untuk dialog multi-karakter, kontrol emosi, adegan, dan tumpang tindih suara.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
