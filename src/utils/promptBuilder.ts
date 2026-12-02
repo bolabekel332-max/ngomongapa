@@ -43,25 +43,25 @@ export function buildAudioProfileText(actor: ActorProfile): string {
   const weightDesc = describeTraitPair(
     actor.traits.weight,
     "berat dan dalam",
-    "bobot vokal seimbang",
+    "seimbang",
     "ringan dan tinggi"
   );
   const raspDesc = describeTraitPair(
     actor.traits.rasp,
     "serak berkarakter",
-    "tekstur vokal natural",
+    "natural",
     "halus dan jernih"
   );
   const paceDesc = describeTraitPair(
     actor.traits.pace,
     "cepat dan sigap",
-    "tempo bicara sedang",
+    "sedang",
     "lambat dan santai"
   );
   const exprDesc = describeTraitPair(
     actor.traits.emotionRange,
     "tenang terkendali",
-    "ekspresi dinamis wajar",
+    "dinamis wajar",
     "emosional dan ekspresif"
   );
 

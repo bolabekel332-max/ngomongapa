@@ -75,7 +75,7 @@ function getClientIp(req: Request): string {
   return req.ip || req.socket.remoteAddress || "unknown";
 }
 
-function isRateLimited(ip: string): boolean {
+function checkRateLimit(ip: string): { limited: boolean; retryAfterSec: number } {
   const now = Date.now();
   const windowStart = now - RATE_LIMIT_WINDOW_MS;
   const timestamps = (ipRequestLog.get(ip) ?? []).filter(
@@ -83,7 +83,10 @@ function isRateLimited(ip: string): boolean {
   );
   if (timestamps.length >= RATE_LIMIT_MAX_PER_MIN) {
     ipRequestLog.set(ip, timestamps);
-    return true;
+    const oldestTs = Math.min(...timestamps);
+    const rawRetrySec = Math.ceil((oldestTs + RATE_LIMIT_WINDOW_MS - now) / 1000);
+    const retryAfterSec = Math.max(5, Math.min(60, rawRetrySec));
+    return { limited: true, retryAfterSec };
   }
   timestamps.push(now);
   ipRequestLog.set(ip, timestamps);
@@ -95,7 +98,7 @@ function isRateLimited(ip: string): boolean {
       }
     }
   }
-  return false;
+  return { limited: false, retryAfterSec: 0 };
 }
 
 function extractHttpStatus(err: unknown): number | undefined {
@@ -105,12 +108,12 @@ function extractHttpStatus(err: unknown): number | undefined {
   if (typeof record.statusCode === "number") return record.statusCode;
   if (typeof record.code === "number") return record.code;
   const msg = typeof record.message === "string" ? record.message : "";
-  if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED")) return 429;
-  if (msg.includes("503") || msg.includes("UNAVAILABLE")) return 503;
-  if (msg.includes("500") || msg.includes("INTERNAL")) return 500;
-  if (msg.includes("403") || msg.includes("PERMISSION_DENIED")) return 403;
-  if (msg.includes("404") || msg.includes("NOT_FOUND")) return 404;
-  if (msg.includes("400") || msg.includes("INVALID_ARGUMENT")) return 400;
+  if (msg.includes("RESOURCE_EXHAUSTED")) return 429;
+  if (msg.includes("UNAVAILABLE")) return 503;
+  if (msg.includes("INTERNAL")) return 500;
+  if (msg.includes("PERMISSION_DENIED")) return 403;
+  if (msg.includes("NOT_FOUND")) return 404;
+  if (msg.includes("INVALID_ARGUMENT")) return 400;
   return undefined;
 }
 
@@ -414,9 +417,12 @@ async function startServer() {
     analysisJsonParser,
     async (req: Request, res: Response) => {
       const clientIp = getClientIp(req);
-      if (isRateLimited(clientIp)) {
+      const rateLimit = checkRateLimit(clientIp);
+      if (rateLimit.limited) {
+        res.set("Retry-After", String(rateLimit.retryAfterSec));
         res.status(429).json({
           code: "RATE_LIMIT",
+          retryAfterSec: rateLimit.retryAfterSec,
           error:
             "Terlalu banyak permintaan dari alamat Anda (maksimal 40 permintaan per menit). Tunggu sebentar lalu coba lagi.",
         });
@@ -631,9 +637,12 @@ async function startServer() {
 
   app.post("/api/tts", ttsJsonParser, async (req: Request, res: Response) => {
     const clientIp = getClientIp(req);
-    if (isRateLimited(clientIp)) {
+    const rateLimit = checkRateLimit(clientIp);
+    if (rateLimit.limited) {
+      res.set("Retry-After", String(rateLimit.retryAfterSec));
       res.status(429).json({
         code: "RATE_LIMIT",
+        retryAfterSec: rateLimit.retryAfterSec,
         error:
           "Terlalu banyak permintaan dari alamat Anda (maksimal 40 permintaan per menit). Tunggu sebentar lalu coba lagi.",
       });

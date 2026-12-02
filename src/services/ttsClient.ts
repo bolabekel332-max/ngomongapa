@@ -14,12 +14,19 @@ import {
 export class TtsApiError extends Error {
   status: number;
   code?: string;
+  retryAfterSec?: number;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    retryAfterSec?: number
+  ) {
     super(message);
     this.name = "TtsApiError";
     this.status = status;
     this.code = code;
+    this.retryAfterSec = retryAfterSec;
   }
 }
 
@@ -28,6 +35,7 @@ interface ServerTtsResponse {
   mimeType?: string;
   error?: string;
   code?: string;
+  retryAfterSec?: number;
 }
 
 interface CachedChunkAudio {
@@ -102,11 +110,21 @@ async function callServerTts(params: {
   const data = (await response.json().catch(() => ({}))) as ServerTtsResponse;
 
   if (!response.ok || !data.audioBase64) {
+    const retryAfterHeader = response.headers.get("Retry-After");
+    const parsedHeaderRetry = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+    const retryAfterSec =
+      typeof data.retryAfterSec === "number" && Number.isFinite(data.retryAfterSec)
+        ? data.retryAfterSec
+        : Number.isFinite(parsedHeaderRetry)
+        ? parsedHeaderRetry
+        : undefined;
+
     throw new TtsApiError(
       data.error ||
         `Gagal memproses suara (status ${response.status}). Silakan coba lagi.`,
       response.status,
-      data.code
+      data.code,
+      retryAfterSec
     );
   }
 

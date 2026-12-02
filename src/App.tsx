@@ -340,6 +340,11 @@ export default function App() {
   const [deletedUndoBanner, setDeletedUndoBanner] = useState<{
     lineNumber: number;
   } | null>(null);
+  const [pendingRenameAll, setPendingRenameAll] = useState<{
+    oldName: string;
+    newName: string;
+    otherCount: number;
+  } | null>(null);
 
   // Tutorial Tooltip state (muncul otomatis saat kunjungan pertama)
   const [tutorialOpen, setTutorialOpen] = useState<boolean>(() => {
@@ -400,6 +405,7 @@ export default function App() {
   const mixedResultRef = useRef(mixedResult);
   mixedResultRef.current = mixedResult;
 
+  const autoPlayAttemptedIdRef = useRef<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const lastMixSignatureRef = useRef<string>("");
   const pendingDeleteRef = useRef<{
@@ -583,10 +589,11 @@ export default function App() {
 
       if (readyEntries.length === 0) {
         lastMixSignatureRef.current = "";
-        setMixedResult((prev) => {
-          if (prev?.audioUrl) revokeLineUrl(prev.audioUrl);
-          return null;
-        });
+        if (mixedResultRef.current?.audioUrl) {
+          revokeLineUrl(mixedResultRef.current.audioUrl);
+        }
+        mixedResultRef.current = null;
+        setMixedResult(null);
         return;
       }
 
@@ -602,10 +609,14 @@ export default function App() {
           normalizeVolume,
         });
         lastMixSignatureRef.current = signature;
-        setMixedResult((prev) => {
-          if (prev?.audioUrl) revokeLineUrl(prev.audioUrl);
-          return mixed;
-        });
+        if (
+          mixedResultRef.current?.audioUrl &&
+          mixedResultRef.current.audioUrl !== mixed.audioUrl
+        ) {
+          revokeLineUrl(mixedResultRef.current.audioUrl);
+        }
+        mixedResultRef.current = mixed;
+        setMixedResult(mixed);
       } catch (err) {
         setMixError(
           err instanceof Error
@@ -652,10 +663,12 @@ export default function App() {
         actors.find((a) => a.id === "preset-abang-ojol")?.id ?? actors[0].id,
     }));
     lastMixSignatureRef.current = "";
-    setMixedResult((prev) => {
-      if (prev?.audioUrl) revokeLineUrl(prev.audioUrl);
-      return null;
-    });
+    if (mixedResultRef.current?.audioUrl) {
+      revokeLineUrl(mixedResultRef.current.audioUrl);
+    }
+    mixedResultRef.current = null;
+    setMixedResult(null);
+    setPendingRenameAll(null);
     setBatchSummary(null);
   };
 
@@ -670,6 +683,7 @@ export default function App() {
     oldSpeakerName: string,
     newSpeakerName: string
   ) => {
+    setPendingRenameAll(null);
     const trimmedNew = newSpeakerName.trim() || "Narator";
     const oldKey = normalizeSpeakerKey(oldSpeakerName);
     const newKey = normalizeSpeakerKey(trimmedNew);
@@ -691,6 +705,59 @@ export default function App() {
         }
       }
     }
+
+    if (oldKey) {
+      const otherCount = linesRef.current.filter(
+        (l) =>
+          l.id !== lineId &&
+          normalizeSpeakerKey(l.speakerName) === oldKey &&
+          l.speakerName.trim() !== trimmedNew
+      ).length;
+      if (otherCount > 0) {
+        setPendingRenameAll({
+          oldName: oldSpeakerName.trim() || oldSpeakerName,
+          newName: trimmedNew,
+          otherCount,
+        });
+      }
+    }
+  };
+
+  const handleConfirmRenameAll = () => {
+    if (!pendingRenameAll) return;
+    const oldKey = normalizeSpeakerKey(pendingRenameAll.oldName);
+    const newName = pendingRenameAll.newName;
+    const newKey = normalizeSpeakerKey(newName);
+
+    if (oldKey) {
+      setLines((prev) =>
+        prev.map((item) =>
+          normalizeSpeakerKey(item.speakerName) === oldKey
+            ? { ...item, speakerName: newName }
+            : item
+        )
+      );
+      if (newKey && oldKey !== newKey) {
+        setSpeakerActorMap((prev) => {
+          const next = { ...prev };
+          if (!next[newKey] && next[oldKey]) {
+            next[newKey] = next[oldKey];
+          }
+          delete next[oldKey];
+          return next;
+        });
+        setAutoAssignedSpeakers((prev) => {
+          if (!prev.has(oldKey)) return prev;
+          const next = new Set(prev);
+          next.delete(oldKey);
+          if (!speakerActorMap[newKey]) {
+            next.add(newKey);
+          }
+          return next;
+        });
+      }
+    }
+    setPendingRenameAll(null);
   };
 
   const handleAddLine = () => {
@@ -913,9 +980,17 @@ export default function App() {
         const code = err instanceof TtsApiError ? err.code : undefined;
 
         if (code === "RATE_LIMIT" && rateAttempt < MAX_RATE_LIMIT_RETRIES) {
+          const retryAfterSec =
+            err instanceof TtsApiError &&
+            typeof err.retryAfterSec === "number" &&
+            Number.isFinite(err.retryAfterSec) &&
+            err.retryAfterSec > 0
+              ? err.retryAfterSec
+              : 20;
+          const waitMs = (retryAfterSec + 2) * 1000;
           onStatusMessage?.("Menunggu batas laju...");
           try {
-            await sleepWithAbort(20_000, signal);
+            await sleepWithAbort(waitMs, signal);
             onStatusMessage?.("Mencoba ulang baris...");
             continue;
           } catch (sleepErr) {
@@ -950,7 +1025,29 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (!pendingAutoPlayLineId) return;
+    if (activeTab !== "editor") {
+      setPendingRenameAll(null);
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!pendingAutoPlayLineId) {
+      autoPlayAttemptedIdRef.current = null;
+      return;
+    }
+    if (activeTab !== "editor") {
+      setPendingAutoPlayLineId(null);
+      return;
+    }
+    const timerId = setTimeout(() => {
+      setPendingAutoPlayLineId(null);
+    }, 4000);
+    return () => clearTimeout(timerId);
+  }, [pendingAutoPlayLineId, activeTab]);
+
+  useEffect(() => {
+    if (!pendingAutoPlayLineId || activeTab !== "editor") return;
+    if (autoPlayAttemptedIdRef.current === pendingAutoPlayLineId) return;
     const target = lines.find((l) => l.id === pendingAutoPlayLineId);
     if (!target) {
       setPendingAutoPlayLineId(null);
@@ -962,12 +1059,13 @@ export default function App() {
         `line-audio-${pendingAutoPlayLineId}`
       ) as HTMLAudioElement | null;
       if (audioEl) {
+        autoPlayAttemptedIdRef.current = pendingAutoPlayLineId;
         audioEl.currentTime = 0;
         void audioEl.play().catch(() => {});
         setPendingAutoPlayLineId(null);
       }
     }
-  }, [lines, pendingAutoPlayLineId, resolveActorForLine]);
+  }, [lines, pendingAutoPlayLineId, activeTab, resolveActorForLine]);
 
   const isAnyTtsRunning =
     isGeneratingAll ||
@@ -987,6 +1085,7 @@ export default function App() {
       forceRegenerate,
     });
     if (res.outcome === "done") {
+      autoPlayAttemptedIdRef.current = null;
       setPendingAutoPlayLineId(lineId);
     }
   };
@@ -1190,6 +1289,9 @@ export default function App() {
               onSelectLine={setSelectedLineId}
               onUpdateLine={handleUpdateLine}
               onCommitSpeakerRename={handleCommitSpeakerRename}
+              pendingRenameAll={pendingRenameAll}
+              onConfirmRenameAll={handleConfirmRenameAll}
+              onDismissRenameAll={() => setPendingRenameAll(null)}
               onAddLine={handleAddLine}
               onDeleteLine={handleDeleteLine}
               deletedUndoBanner={deletedUndoBanner}

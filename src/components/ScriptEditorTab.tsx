@@ -41,6 +41,13 @@ interface ScriptEditorTabProps {
     oldSpeakerName: string,
     newSpeakerName: string
   ) => void;
+  pendingRenameAll: {
+    oldName: string;
+    newName: string;
+    otherCount: number;
+  } | null;
+  onConfirmRenameAll: () => void;
+  onDismissRenameAll: () => void;
   onAddLine: () => void;
   onDeleteLine: (lineId: string) => void;
   deletedUndoBanner: { lineNumber: number } | null;
@@ -67,10 +74,12 @@ function SpeakerNameInput({
   value,
   ariaLabel,
   onCommit,
+  onEditStart,
 }: {
   value: string;
   ariaLabel: string;
   onCommit: (nextValue: string) => void;
+  onEditStart?: () => void;
 }) {
   const [draft, setDraft] = useState(value);
 
@@ -91,7 +100,10 @@ function SpeakerNameInput({
       type="text"
       value={draft}
       onClick={(e) => e.stopPropagation()}
-      onChange={(e) => setDraft(e.target.value)}
+      onChange={(e) => {
+        setDraft(e.target.value);
+        onEditStart?.();
+      }}
       onBlur={commitIfChanged}
       onKeyDown={(e) => {
         if (e.key === "Enter") {
@@ -114,6 +126,9 @@ export function ScriptEditorTab({
   onSelectLine,
   onUpdateLine,
   onCommitSpeakerRename,
+  pendingRenameAll,
+  onConfirmRenameAll,
+  onDismissRenameAll,
   onAddLine,
   onDeleteLine,
   deletedUndoBanner,
@@ -568,6 +583,29 @@ export function ScriptEditorTab({
             </div>
           ) : (
             <>
+              {pendingRenameAll && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5A93C]/35 bg-[#191C23] px-4 py-2.5 text-xs text-[#F3F4F6]">
+                  <span>
+                    Ganti juga &apos;{pendingRenameAll.oldName}&apos; menjadi &apos;{pendingRenameAll.newName}&apos; di {pendingRenameAll.otherCount} baris lain?
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={onConfirmRenameAll}
+                      className="px-3 py-1 rounded-md bg-[#E5A93C] text-[#0C0D10] text-xs font-semibold hover:bg-[#F0B84E] whitespace-nowrap"
+                    >
+                      Ya, ganti semua
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onDismissRenameAll}
+                      className="px-3 py-1 rounded-md border border-white/[0.15] text-xs text-[#E5E7EB] hover:bg-white/[0.06] whitespace-nowrap"
+                    >
+                      Tidak
+                    </button>
+                  </div>
+                </div>
+              )}
               {deletedUndoBanner && (
                 <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5A93C]/35 bg-[#191C23] px-4 py-2.5 text-xs text-[#F3F4F6]">
                   <span>
@@ -643,6 +681,7 @@ export function ScriptEditorTab({
                         <SpeakerNameInput
                           value={line.speakerName}
                           ariaLabel={`Nama pembicara baris ${index + 1}`}
+                          onEditStart={onDismissRenameAll}
                           onCommit={(nextName) =>
                             onCommitSpeakerRename(
                               line.id,

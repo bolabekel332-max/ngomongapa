@@ -113,24 +113,25 @@ export function ResultsTab({
         transcript,
         voiceName: "Kore",
       });
-      setTestResults((prev) => {
-        for (const oldItem of prev) {
-          if (
-            oldItem.id.startsWith(`${key}-`) &&
-            oldItem.audioUrl.startsWith("blob:")
-          ) {
-            URL.revokeObjectURL(oldItem.audioUrl);
-          }
+      const prevResults = testResultsRef.current;
+      for (const oldItem of prevResults) {
+        if (
+          oldItem.id.startsWith(`${key}-`) &&
+          oldItem.audioUrl.startsWith("blob:")
+        ) {
+          URL.revokeObjectURL(oldItem.audioUrl);
         }
-        return [
-          {
-            id: `${key}-${Date.now()}`,
-            label,
-            ...res,
-          },
-          ...prev.filter((item) => !item.id.startsWith(`${key}-`)),
-        ];
-      });
+      }
+      const nextResults: DiagnosticResult[] = [
+        {
+          id: `${key}-${Date.now()}`,
+          label,
+          ...res,
+        },
+        ...prevResults.filter((item) => !item.id.startsWith(`${key}-`)),
+      ];
+      testResultsRef.current = nextResults;
+      setTestResults(nextResults);
     } catch (err) {
       setTestError(
         err instanceof Error ? err.message : "Gagal menjalankan uji suara."
@@ -141,18 +142,19 @@ export function ResultsTab({
   };
 
   const handleToggleTestMode = () => {
-    setTestModeOpen((wasOpen) => {
-      if (wasOpen) {
-        for (const item of testResultsRef.current) {
-          if (item.audioUrl.startsWith("blob:")) {
-            URL.revokeObjectURL(item.audioUrl);
-          }
+    if (testModeOpen) {
+      for (const item of testResultsRef.current) {
+        if (item.audioUrl.startsWith("blob:")) {
+          URL.revokeObjectURL(item.audioUrl);
         }
-        setTestResults([]);
-        setTestError(null);
       }
-      return !wasOpen;
-    });
+      testResultsRef.current = [];
+      setTestResults([]);
+      setTestError(null);
+      setTestModeOpen(false);
+    } else {
+      setTestModeOpen(true);
+    }
   };
 
   return (
