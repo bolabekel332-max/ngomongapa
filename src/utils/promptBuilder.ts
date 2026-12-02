@@ -280,6 +280,8 @@ export function computeLineCacheKey(
   const payload = JSON.stringify({
     rawText: stripSpeakerPrefix(line.rawText, line.speakerName),
     voice: actor.baseVoice,
+    voiceSource: actor.voiceSource ?? "gemini",
+    clonedVoiceId: actor.clonedVoiceId ?? "",
     age: actor.age,
     accent: actor.accent,
     traits: actor.traits,

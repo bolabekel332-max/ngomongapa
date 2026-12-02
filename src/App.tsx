@@ -5,8 +5,12 @@ import { ScriptEditorTab } from "./components/ScriptEditorTab";
 import { TopBar } from "./components/TopBar";
 import { TutorialTooltip } from "./components/TutorialTooltip";
 import { VoiceCloneTab } from "./components/VoiceCloneTab";
+import { OpenRouterModal } from "./components/OpenRouterModal";
 import {
+  ACCENT_OPTIONS,
+  AGE_OPTIONS,
   DEFAULT_ACTOR_PRESETS,
+  EMOTION_OPTIONS,
   GEMINI_VOICES,
   SAMPLE_DIALOGUE_SCRIPT,
   SCENE_PRESETS,
@@ -37,19 +41,37 @@ const STORAGE_SCRIPT_KEY = "rss_naskah_v1";
 const STORAGE_TUTORIAL_KEY = "rss_tutorial_seen_v1";
 
 const VALID_VOICE_SET = new Set<string>(GEMINI_VOICES);
+const VALID_AGE_SET = new Set<string>(AGE_OPTIONS.map((o) => o.value));
+const VALID_ACCENT_SET = new Set<string>(ACCENT_OPTIONS.map((o) => o.value));
+const VALID_EMOTION_SET = new Set<string>(EMOTION_OPTIONS.map((o) => o.id));
 
 function isValidActorProfile(item: unknown): item is ActorProfile {
   if (!item || typeof item !== "object") return false;
   const a = item as Record<string, unknown>;
+  const voiceSource = a.voiceSource;
+  if (
+    voiceSource !== undefined &&
+    voiceSource !== "gemini" &&
+    voiceSource !== "cloned-gemini" &&
+    voiceSource !== "external-clone"
+  ) {
+    return false;
+  }
+
+  const isExternalClone = voiceSource === "external-clone";
   if (
     typeof a.id !== "string" ||
     !a.id.trim() ||
     typeof a.name !== "string" ||
     !a.name.trim() ||
     typeof a.baseVoice !== "string" ||
-    !VALID_VOICE_SET.has(a.baseVoice) ||
+    (!isExternalClone && !VALID_VOICE_SET.has(a.baseVoice)) ||
+    (isExternalClone &&
+      (typeof a.clonedVoiceId !== "string" || !a.clonedVoiceId.trim())) ||
     typeof a.age !== "string" ||
-    typeof a.accent !== "string"
+    !VALID_AGE_SET.has(a.age) ||
+    typeof a.accent !== "string" ||
+    !VALID_ACCENT_SET.has(a.accent)
   ) {
     return false;
   }
@@ -216,7 +238,8 @@ function loadInitialScriptState(): {
                     ? item.customDirectorNotes
                     : scenePreset.directorNotes,
                 emotion:
-                  typeof item.emotion === "string"
+                  typeof item.emotion === "string" &&
+                  VALID_EMOTION_SET.has(item.emotion)
                     ? (item.emotion as DialogueLine["emotion"])
                     : "netral",
                 emotionIntensity:
@@ -328,6 +351,22 @@ export default function App() {
   });
   const [tutorialStep, setTutorialStep] = useState(0);
 
+  // OpenRouter Model state
+  const [openRouterModel, setOpenRouterModel] = useState<string>(() => {
+    try {
+      return localStorage.getItem("rss_openrouter_model_v1") || "openai/gpt-4o-mini";
+    } catch {
+      return "openai/gpt-4o-mini";
+    }
+  });
+  const [isExprOpenRouterModalOpen, setIsExprOpenRouterModalOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("rss_openrouter_model_v1", openRouterModel);
+    } catch {}
+  }, [openRouterModel]);
+
   // Generation & Mixing state
   const [isGeneratingAll, setIsGeneratingAll] = useState(false);
   const [generationProgress, setGenerationProgress] = useState("");
@@ -350,9 +389,16 @@ export default function App() {
   const [voicePreviewErrors, setVoicePreviewErrors] = useState<
     Record<string, string>
   >({});
+  const [isClonePreviewRunning, setIsClonePreviewRunning] = useState(false);
 
   const linesRef = useRef(lines);
   linesRef.current = lines;
+
+  const voicePreviewUrlsRef = useRef(voicePreviewUrls);
+  voicePreviewUrlsRef.current = voicePreviewUrls;
+
+  const mixedResultRef = useRef(mixedResult);
+  mixedResultRef.current = mixedResult;
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const lastMixSignatureRef = useRef<string>("");
@@ -369,6 +415,15 @@ export default function App() {
         clearTimeout(pendingDeleteRef.current.timerId);
         revokeLineUrl(pendingDeleteRef.current.audioUrlToRevoke);
         pendingDeleteRef.current = null;
+      }
+      for (const line of linesRef.current) {
+        revokeLineUrl(line.audioUrl);
+      }
+      for (const url of Object.values(voicePreviewUrlsRef.current)) {
+        revokeLineUrl(url);
+      }
+      if (mixedResultRef.current?.audioUrl) {
+        revokeLineUrl(mixedResultRef.current.audioUrl);
       }
     };
   }, []);
@@ -729,6 +784,29 @@ export default function App() {
     });
   };
 
+  const handleUseClonedActorInEditor = (actor: ActorProfile) => {
+    handleSaveActor(actor);
+    const targetLine =
+      linesRef.current.find((l) => l.id === selectedLineId) ??
+      linesRef.current[0];
+    if (targetLine) {
+      const key = normalizeSpeakerKey(targetLine.speakerName);
+      if (key) {
+        setSpeakerActorMap((prev) => ({
+          ...prev,
+          [key]: actor.id,
+        }));
+        setAutoAssignedSpeakers((prev) => {
+          if (!prev.has(key)) return prev;
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      }
+    }
+    setActiveTab("editor");
+  };
+
   const handleDeleteActor = (actorId: string) => {
     setActors((prev) => {
       if (prev.length <= 1) return prev;
@@ -794,6 +872,7 @@ export default function App() {
         const res = await generateDialogueLineAudio(
           line,
           actor,
+          undefined,
           onChunkProgress,
           signal
         );
@@ -893,7 +972,8 @@ export default function App() {
   const isAnyTtsRunning =
     isGeneratingAll ||
     lines.some((l) => l.status === "generating") ||
-    previewLoadingVoice !== null;
+    previewLoadingVoice !== null ||
+    isClonePreviewRunning;
 
   const handlePreviewSingleLine = async (
     lineId: string,
@@ -1083,6 +1163,8 @@ export default function App() {
         progressText={topBarProgress}
         hasLines={lines.some((l) => l.rawText.trim().length > 0)}
         readyCount={readyCount}
+        openRouterModel={openRouterModel}
+        onOpenOpenRouterModal={() => setIsExprOpenRouterModalOpen(true)}
       />
 
       <main className="mx-auto max-w-[1440px] px-4 md:px-6 pt-5 md:pt-6">
@@ -1176,8 +1258,24 @@ export default function App() {
           />
         )}
 
-        {activeTab === "clone" && <VoiceCloneTab />}
+        {activeTab === "clone" && (
+          <VoiceCloneTab
+            actors={actors}
+            isAnyTtsRunning={isAnyTtsRunning}
+            onSaveActor={handleSaveActor}
+            onDeleteActor={handleDeleteActor}
+            onUseActorInEditor={handleUseClonedActorInEditor}
+            onPreviewRunningChange={setIsClonePreviewRunning}
+          />
+        )}
       </main>
+
+      <OpenRouterModal
+        isOpen={isExprOpenRouterModalOpen}
+        onClose={() => setIsExprOpenRouterModalOpen(false)}
+        selectedModel={openRouterModel}
+        onSelectModel={setOpenRouterModel}
+      />
     </div>
   );
 }

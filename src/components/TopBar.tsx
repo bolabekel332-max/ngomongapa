@@ -1,4 +1,4 @@
-import { Loader2, Mic2, Sparkles, Square, Users, Volume2 } from "lucide-react";
+import { Cpu, Loader2, Mic2, Sparkles, Square, Users, Volume2 } from "lucide-react";
 import type { MainTabId } from "../types/studio";
 
 interface TopBarProps {
@@ -10,6 +10,8 @@ interface TopBarProps {
   progressText?: string;
   hasLines: boolean;
   readyCount: number;
+  openRouterModel: string;
+  onOpenOpenRouterModal: () => void;
 }
 
 const NAV_ITEMS: { id: MainTabId; label: string; mobileLabel: string }[] = [
@@ -28,6 +30,8 @@ export function TopBar({
   progressText,
   hasLines,
   readyCount,
+  openRouterModel,
+  onOpenOpenRouterModal,
 }: TopBarProps) {
   return (
     <>
@@ -37,15 +41,16 @@ export function TopBar({
           <button
             type="button"
             onClick={() => onSelectTab("editor")}
-            className="font-display text-sm sm:text-base md:text-lg font-bold tracking-tight text-[#F3F4F6] whitespace-nowrap shrink-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] rounded"
+            className="font-display text-xs sm:text-sm md:text-base font-bold tracking-tight text-[#F3F4F6] whitespace-nowrap shrink-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] rounded"
           >
-            Ruang Sutradara Suara
+            <span className="hidden sm:inline">Ruang Sutradara Suara</span>
+            <span className="sm:hidden">Sutradara Suara</span>
           </button>
 
           {/* Zona 2: Navigasi teks satu baris (Desktop) */}
           <nav
             aria-label="Navigasi utama"
-            className="hidden md:flex items-center gap-6"
+            className="hidden md:flex items-center gap-4 lg:gap-6"
           >
             {NAV_ITEMS.map((item) => {
               const isActive = activeTab === item.id;
@@ -73,18 +78,28 @@ export function TopBar({
             })}
           </nav>
 
-          {/* Zona 3: 1 Tombol Aksi Utama (atau tombol Hentikan saat sedang generate) */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Zona 3: Tombol OpenRouter & Tombol Aksi Utama */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenOpenRouterModal}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/[0.12] bg-white/[0.04] text-xs font-medium text-[#D1D5DB] hover:bg-white/[0.08] hover:text-white transition-colors"
+              title="Pengaturan Model OpenRouter"
+            >
+              <Cpu className="w-3.5 h-3.5 text-[#E5A93C] shrink-0" />
+              <span className="hidden md:inline max-w-[100px] truncate">{openRouterModel}</span>
+            </button>
+
             {isGeneratingAll ? (
               <>
-                <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono tabular-nums text-[#FDE68A] whitespace-nowrap">
+                <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-mono tabular-nums text-[#FDE68A] whitespace-nowrap">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E5A93C] shrink-0" />
                   <span>{progressText || "Memproses..."}</span>
                 </span>
                 <button
                   type="button"
                   onClick={onStopGenerateAll}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 sm:px-3.5 py-2 rounded-lg border border-red-400/50 bg-red-500/20 text-red-100 text-xs md:text-sm font-semibold whitespace-nowrap shrink-0 hover:bg-red-500/30 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-2 rounded-lg border border-red-400/50 bg-red-500/20 text-red-100 text-xs md:text-sm font-semibold whitespace-nowrap shrink-0 hover:bg-red-500/30 active:scale-[0.98] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
                 >
                   <Square className="w-3.5 h-3.5 fill-current shrink-0" />
                   <span>Hentikan</span>
@@ -95,7 +110,7 @@ export function TopBar({
                 type="button"
                 onClick={onGenerateAll}
                 disabled={!hasLines}
-                className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3 sm:px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0C0D10] text-xs md:text-sm font-semibold whitespace-nowrap shrink-0 hover:bg-[#F0B84E] active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FDE68A]"
+                className="inline-flex items-center justify-center gap-1.5 sm:gap-2 min-h-[38px] px-2.5 sm:px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0C0D10] text-xs md:text-sm font-semibold whitespace-nowrap shrink-0 hover:bg-[#F0B84E] active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FDE68A]"
               >
                 <span>Generate Semua</span>
               </button>

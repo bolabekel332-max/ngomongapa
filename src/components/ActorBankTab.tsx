@@ -150,7 +150,7 @@ export function ActorBankTab({
       editingId ??
       `actor-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-    // Pertahankan isPreset & presetKey asli saat mengedit aktor yang sudah ada
+    // Pertahankan isPreset, presetKey, dan metadata clone saat mengedit aktor yang sudah ada
     const updatedActor: ActorProfile = existing
       ? {
           ...existing,
@@ -170,6 +170,7 @@ export function ActorBankTab({
           accent,
           traits: { ...traits },
           personalNotes: personalNotes.trim(),
+          voiceSource: "gemini",
         };
 
     onSaveActor(updatedActor);
@@ -523,6 +524,11 @@ export function ActorBankTab({
                         </p>
                         <p className="text-xs text-[#9CA3AF] mt-0.5">
                           Suara {actor.baseVoice} · {actor.age} · {actor.accent}
+                          {actor.voiceSource === "cloned-gemini"
+                            ? " · Racikan Clone"
+                            : actor.voiceSource === "external-clone"
+                            ? " · Clone Eksternal"
+                            : ""}
                         </p>
                       </div>
                     )}

@@ -40,6 +40,8 @@ export interface ActorTraits {
   emotionRange: number;
 }
 
+export type ActorVoiceSource = "gemini" | "cloned-gemini" | "external-clone";
+
 export interface ActorProfile {
   id: string;
   name: string;
@@ -50,6 +52,10 @@ export interface ActorProfile {
   personalNotes: string;
   isPreset?: boolean;
   presetKey?: string;
+  voiceSource?: ActorVoiceSource;
+  clonedVoiceId?: string;
+  cloneProvider?: string;
+  cloneSampleSummary?: string;
 }
 
 export interface ScenePreset {
@@ -108,8 +114,29 @@ export interface MixedResult {
   timeline: MixedTimelineItem[];
 }
 
+export type VoiceCloneMode = "gemini-profile-match" | "external-neural-clone";
+
 export interface VoiceCloneProviderStatus {
   supported: boolean;
+  mode: VoiceCloneMode;
   providerName: string;
   reasonId: string;
 }
+
+export interface VoiceCloneRequest {
+  actorName: string;
+  sampleBlob: Blob;
+  mimeType: string;
+  fileName?: string;
+  consentConfirmed: boolean;
+  extraNotes?: string;
+}
+
+export interface VoiceCloneResult {
+  id: string;
+  mode: VoiceCloneMode;
+  actorProfile: ActorProfile;
+  analysisSummary: string;
+  createdAt: string;
+}
+
