@@ -145,77 +145,61 @@ export const SCENE_PRESETS: ScenePreset[] = [
     id: "natural-dialogue",
     title: "Obrolan Natural",
     subtitleId: "Percakapan sehari-hari yang wajar tanpa dramatisasi berlebih",
-    scenePrompt:
-      "Ruang percakapan intim dan dekat dengan mikrofon, suasana santai sehari-hari di Indonesia dengan akustik ruangan yang hangat dan minim gema.",
-    directorNotes:
-      "Bicara dengan intonasi alami seperti obrolan tatap muka biasa. Jaga kejelasan artikulasi suku kata Bahasa Indonesia tanpa dibuat-buat atau terlalu teatrikal.",
+    styleEn: "natural and conversational",
   },
   {
     id: "command-the-room",
     title: "Command the Room",
     subtitleId: "Berwibawa, tegas, tempo mantap dan menguasai ruangan",
-    scenePrompt:
-      "Sebuah ruang rapat atau panggung luas yang mendadak hening karena semua mata tertuju pada pembicara yang mengambil alih kendali penuh.",
-    directorNotes:
-      "Gunakan proyeksi suara yang solid dari diafragma, penekanan kuat pada kata kunci, dan tempo mantap yang tidak terburu-buru. Beri jeda singkat sebelum pernyataan inti agar bobot otoritas terasa mutlak.",
+    styleEn: "commanding and authoritative, steady pace",
   },
   {
     id: "laugh-uncontrollably",
     title: "Laugh Uncontrollably",
     subtitleId: "Tawa pecah, makin tak tertahan, kalimat terputus tawa",
-    scenePrompt:
-      "Suasana kumpul akrab yang pecah oleh lelucon spontan hingga pembicara kesulitan menyelesaikan kalimat karena terus tertawa.",
-    directorNotes:
-      "Awali dengan senyum terdengar dalam suara, lalu biarkan tawa meledak secara bertahap makin tak terkendali. Napas sedikit terengah di sela kata, ritme kalimat patah-patah oleh kekehan dan ledakan tawa.",
+    styleEn: "laughing between words, barely able to speak",
   },
   {
     id: "direct-a-predicament",
     title: "Direct a Predicament",
     subtitleId: "Panik, kepepet, salah tingkah dan berusaha cari alasan",
-    scenePrompt:
-      "Situasi genting penuh tekanan waktu atau tertangkap basah melakukan kesalahan sehingga pembicara kelabakan mencari jalan keluar.",
-    directorNotes:
-      "Tempo bicara cepat dan agak gelisah dengan tarikan napas pendek di tengah kalimat. Nada suara sedikit naik pada akhir frasa, menunjukkan rasa panik, kepepet, dan salah tingkah yang nyata.",
+    styleEn: "panicked and flustered, speaking fast",
   },
   {
     id: "narrate-a-mystery",
     title: "Narrate a Mystery",
     subtitleId: "Pelan, misterius, banyak jeda membangun ketegangan",
-    scenePrompt:
-      "Ruangan temaram tengah malam dengan atmosfer sunyi mencekam, seolah pembicara membisikkan rahasia besar ke telinga pendengar.",
-    directorNotes:
-      "Turunkan volume sedikit mendekati bisikan yang jernih, perlambat tempo secara sadar, dan manfaatkan jeda hening yang panjang antarfrasa untuk membangun rasa penasaran dan ketegangan.",
+    styleEn: "hushed, slow, suspenseful",
   },
   {
     id: "feel-the-betrayal",
     title: "Feel the Betrayal",
     subtitleId: "Suara bergetar, kecewa mendalam, marah yang ditahan",
-    scenePrompt:
-      "Momen konfrontasi sunyi setelah kebenaran pahit terungkap; hubungan kepercayaan baru saja hancur di depan mata.",
-    directorNotes:
-      "Tahan amarah di tenggorokan sehingga suara terdengar berat, bergetar halus, dan rapuh namun tajam. Hindari berteriak lepas—fokus pada kekecewaan dingin yang menyayat dan jeda napas yang tertahan.",
+    styleEn: "trembling voice, hurt, suppressed anger",
   },
   {
     id: "overlap-speech",
     title: "Overlap Speech",
     subtitleId: "Obrolan cepat saling menyela dan berebut bicara",
-    scenePrompt:
-      "Meja makan atau warung kopi yang ramai saat beberapa orang berdebat antusias dan langsung menyambar omongan sebelum lawan bicara selesai.",
-    directorNotes:
-      "Mulai kalimat dengan serangan vokal yang langsung sigap tanpa jeda pembuka yang panjang. Tempo lincah, responsif, dan terasa memotong pembicaraan orang lain secara spontan.",
+    styleEn: "casual, quick, interrupting each other",
   },
 ];
 
-export const EMOTION_OPTIONS: { id: EmotionId; label: string; promptDesc: string }[] = [
-  { id: "netral", label: "Netral", promptDesc: "wajar dan seimbang" },
-  { id: "senang", label: "Senang", promptDesc: "cerah, antusias, dan bersemangat" },
-  { id: "sedih", label: "Sedih", promptDesc: "murung, lirih, dan berat hati" },
-  { id: "marah", label: "Marah", promptDesc: "tegas, panas, dan penuh tekanan" },
-  { id: "takut", label: "Takut", promptDesc: "gemetar, waspada, dan cemas" },
-  { id: "jijik", label: "Jijik", promptDesc: "enggan, muak, dan mengernyit" },
-  { id: "kaget", label: "Kaget", promptDesc: "terperanjat, spontan, dan tiba-tiba" },
-  { id: "sinis", label: "Sinis", promptDesc: "menyindir, dingin, dan sarkastis" },
-  { id: "lembut", label: "Lembut", promptDesc: "hangat, halus, dan menenangkan" },
+export const EMOTION_OPTIONS: {
+  id: EmotionId;
+  label: string;
+  promptDesc: string;
+  styleEn: string;
+}[] = [
+  { id: "netral", label: "Netral", promptDesc: "wajar dan seimbang", styleEn: "" },
+  { id: "senang", label: "Senang", promptDesc: "cerah, antusias, dan bersemangat", styleEn: "cheerful" },
+  { id: "sedih", label: "Sedih", promptDesc: "murung, lirih, dan berat hati", styleEn: "sad" },
+  { id: "marah", label: "Marah", promptDesc: "tegas, panas, dan penuh tekanan", styleEn: "angry" },
+  { id: "takut", label: "Takut", promptDesc: "gemetar, waspada, dan cemas", styleEn: "fearful" },
+  { id: "jijik", label: "Jijik", promptDesc: "enggan, muak, dan mengernyit", styleEn: "disgusted" },
+  { id: "kaget", label: "Kaget", promptDesc: "terperanjat, spontan, dan tiba-tiba", styleEn: "startled" },
+  { id: "sinis", label: "Sinis", promptDesc: "menyindir, dingin, dan sarkastis", styleEn: "sarcastic" },
+  { id: "lembut", label: "Lembut", promptDesc: "hangat, halus, dan menenangkan", styleEn: "gentle and soft" },
 ];
 
 export const VOCALIZATION_TAGS: VocalizationTagDef[] = [
@@ -223,55 +207,55 @@ export const VOCALIZATION_TAGS: VocalizationTagDef[] = [
     id: "laughing",
     labelId: "Tertawa",
     editorToken: "[Tertawa]",
-    modelToken: "[laughing]",
+    modelToken: "<laugh>",
   },
   {
     id: "chuckles",
     labelId: "Terkekeh",
     editorToken: "[Terkekeh]",
-    modelToken: "[chuckles]",
+    modelToken: "<chuckle>",
   },
   {
     id: "sighs",
     labelId: "Menghela napas",
     editorToken: "[Menghela napas]",
-    modelToken: "[sighs]",
+    modelToken: "<sigh>",
   },
   {
     id: "crying",
     labelId: "Terisak",
     editorToken: "[Terisak]",
-    modelToken: "[crying]",
+    modelToken: "<cry>",
   },
   {
     id: "whispering",
     labelId: "Berbisik",
     editorToken: "[Berbisik]",
-    modelToken: "[whispering]",
+    modelToken: "<whispers>",
   },
   {
     id: "shouting",
     labelId: "Berteriak",
     editorToken: "[Berteriak]",
-    modelToken: "[shouting]",
+    modelToken: "<shout>",
   },
   {
     id: "clears-throat",
     labelId: "Batuk kecil",
     editorToken: "[Batuk kecil]",
-    modelToken: "[clears throat]",
+    modelToken: "<cough>",
   },
   {
     id: "short-pause",
     labelId: "Jeda pendek",
     editorToken: "[Jeda pendek]",
-    modelToken: "[short pause]",
+    modelToken: "<short pause>",
   },
   {
     id: "long-pause",
     labelId: "Jeda panjang",
     editorToken: "[Jeda panjang]",
-    modelToken: "[long pause]",
+    modelToken: "<long pause>",
   },
 ];
 

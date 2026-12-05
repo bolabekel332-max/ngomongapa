@@ -3,12 +3,14 @@ import {
   AlertCircle,
   Check,
   Edit3,
+  Globe,
   Info,
   Loader2,
   Play,
   Plus,
   RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   UserPlus,
 } from "lucide-react";
@@ -18,13 +20,23 @@ import {
   DEFAULT_ACTOR_PRESETS,
   GEMINI_VOICES,
 } from "../data/presets";
+import {
+  designVoice,
+  fetchCustomVoiceCount,
+  fetchVoiceLibrary,
+} from "../services/voiceCloneModule";
 import type {
   AccentOption,
   ActorProfile,
   ActorTraits,
   AgeCategory,
+  VoiceLibraryItem,
 } from "../types/studio";
-import { buildAudioProfileText } from "../utils/promptBuilder";
+import {
+  base64AudioToWavBytes,
+  createWavBlobUrl,
+} from "../utils/audioEngine";
+import { buildVoiceDesignDescription } from "../utils/promptBuilder";
 
 interface ActorBankTabProps {
   actors: ActorProfile[];
@@ -48,21 +60,36 @@ const DEFAULT_TRAITS: ActorTraits = {
   emotionRange: 55,
 };
 
-function playVoicePreviewElement(voiceName: string) {
+const MAX_CUSTOM_VOICES_QUOTA = 200;
+
+function playVoicePreviewElement(elementId: string) {
   document
     .querySelectorAll<HTMLAudioElement>("audio[data-voice-preview='true']")
     .forEach((el) => {
-      if (el.id !== `voice-audio-${voiceName}`) {
+      if (el.id !== elementId) {
         el.pause();
       }
     });
   const audioEl = document.getElementById(
-    `voice-audio-${voiceName}`
+    elementId
   ) as HTMLAudioElement | null;
   if (audioEl) {
     audioEl.currentTime = 0;
     audioEl.play().catch(() => undefined);
   }
+}
+
+function getActorSourceSubtitle(actor: ActorProfile): string {
+  if (actor.voiceSource === "replicated-gemini") {
+    return "Replikasi Suara Gemini";
+  }
+  if (actor.voiceSource === "designed-gemini") {
+    return `Desain Suara Gemini · ${actor.age} · ${actor.accent}`;
+  }
+  const baseLabel = GEMINI_VOICES.includes(actor.baseVoice)
+    ? `Suara ${actor.baseVoice}`
+    : `Perpustakaan (${actor.baseVoice.slice(0, 18)})`;
+  return `${baseLabel} · ${actor.age} · ${actor.accent}`;
 }
 
 export function ActorBankTab({
@@ -85,11 +112,31 @@ export function ActorBankTab({
   const [baseVoice, setBaseVoice] = useState("Kore");
   const [age, setAge] = useState<AgeCategory>("dewasa");
   const [accent, setAccent] = useState<AccentOption>("Indonesia baku");
+  const [gender, setGender] = useState<"male" | "female" | "neutral">("neutral");
   const [traits, setTraits] = useState<ActorTraits>(DEFAULT_TRAITS);
   const [personalNotes, setPersonalNotes] = useState("");
   const [builderSavedBanner, setBuilderSavedBanner] = useState<string | null>(
     null
   );
+
+  // Voice Design State
+  const [designDescription, setDesignDescription] = useState(() =>
+    buildVoiceDesignDescription({
+      age: "dewasa",
+      accent: "Indonesia baku",
+      traits: DEFAULT_TRAITS,
+      gender: "neutral",
+    })
+  );
+  const [isDesignDescEdited, setIsDesignDescEdited] = useState(false);
+  const [isDesigningVoice, setIsDesigningVoice] = useState(false);
+  const [designError, setDesignError] = useState<string | null>(null);
+  const [designSampleUrl, setDesignSampleUrl] = useState<string | null>(null);
+  const designSampleUrlRef = useRef<string | null>(null);
+  designSampleUrlRef.current = designSampleUrl;
+
+  // Custom Voices Quota Counter
+  const [customVoiceCount, setCustomVoiceCount] = useState<number | null>(null);
 
   // Rename inline state
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -99,24 +146,125 @@ export function ActorBankTab({
   const [voiceSearch, setVoiceSearch] = useState("");
   const pendingAutoPlayVoiceRef = useRef<string | null>(null);
 
+  // Indonesian Voice Library State
+  const [libraryVoices, setLibraryVoices] = useState<VoiceLibraryItem[]>([]);
+  const [librarySearch, setLibrarySearch] = useState("");
+  const [libraryGender, setLibraryGender] = useState<string>("");
+  const [libraryNextToken, setLibraryNextToken] = useState<string | null>(null);
+  const [libraryLoading, setLibraryLoading] = useState(false);
+  const [libraryLoadingMore, setLibraryLoadingMore] = useState(false);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
+
+  const isMountedRef = useRef(true);
+
+  const refreshCustomCount = async () => {
+    try {
+      const count = await fetchCustomVoiceCount();
+      if (isMountedRef.current) {
+        setCustomVoiceCount(count);
+      }
+    } catch {
+      // Abaikan diam-diam bila API custom-count belum tersedia atau belum Tier 1
+    }
+  };
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    void refreshCustomCount();
+    return () => {
+      isMountedRef.current = false;
+      if (designSampleUrlRef.current?.startsWith("blob:")) {
+        URL.revokeObjectURL(designSampleUrlRef.current);
+      }
+    };
+  }, []);
+
+  // Refresh custom count when actors length changes (e.g., after deletion)
+  useEffect(() => {
+    void refreshCustomCount();
+  }, [actors.length]);
+
+  useEffect(() => {
+    if (!isDesignDescEdited) {
+      setDesignDescription(
+        buildVoiceDesignDescription({ age, accent, traits, gender })
+      );
+    }
+  }, [age, accent, traits, gender, isDesignDescEdited]);
+
   useEffect(() => {
     const pending = pendingAutoPlayVoiceRef.current;
     if (pending && voicePreviewUrls[pending]) {
       pendingAutoPlayVoiceRef.current = null;
       requestAnimationFrame(() => {
-        playVoicePreviewElement(pending);
+        playVoicePreviewElement(`voice-audio-${pending}`);
       });
     }
   }, [voicePreviewUrls]);
 
-  const previewDraftActor: ActorProfile = {
-    id: editingId || "draft",
-    name: name.trim() || "Aktor Tanpa Nama",
-    baseVoice,
-    age,
-    accent,
-    traits,
-    personalNotes,
+  // Load Indonesian Voice Library (debounced on search/gender)
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setLibraryLoading(true);
+      setLibraryError(null);
+      try {
+        const res = await fetchVoiceLibrary({
+          search: librarySearch,
+          gender: libraryGender,
+        });
+        if (!cancelled && isMountedRef.current) {
+          setLibraryVoices(res.voices);
+          setLibraryNextToken(res.nextPageToken);
+        }
+      } catch (err) {
+        if (!cancelled && isMountedRef.current) {
+          setLibraryError(
+            err instanceof Error
+              ? err.message
+              : "Gagal memuat Perpustakaan Suara Indonesia."
+          );
+        }
+      } finally {
+        if (!cancelled && isMountedRef.current) {
+          setLibraryLoading(false);
+        }
+      }
+    }, 280);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [librarySearch, libraryGender]);
+
+  const handleLoadMoreLibrary = async () => {
+    if (!libraryNextToken || libraryLoadingMore) return;
+    setLibraryLoadingMore(true);
+    setLibraryError(null);
+    try {
+      const res = await fetchVoiceLibrary({
+        search: librarySearch,
+        gender: libraryGender,
+        pageToken: libraryNextToken,
+      });
+      if (isMountedRef.current) {
+        setLibraryVoices((prev) => [...prev, ...res.voices]);
+        setLibraryNextToken(res.nextPageToken);
+      }
+    } catch (err) {
+      if (isMountedRef.current) {
+        setLibraryError(
+          err instanceof Error
+            ? err.message
+            : "Gagal memuat halaman berikutnya."
+        );
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setLibraryLoadingMore(false);
+      }
+    }
   };
 
   const handleLoadIntoBuilder = (actor: ActorProfile, asEdit: boolean) => {
@@ -125,9 +273,12 @@ export function ActorBankTab({
     setBaseVoice(actor.baseVoice);
     setAge(actor.age);
     setAccent(actor.accent);
+    setGender(actor.gender ?? "neutral");
     setTraits({ ...actor.traits });
     setPersonalNotes(actor.personalNotes);
+    setIsDesignDescEdited(false);
     setBuilderSavedBanner(null);
+    setDesignError(null);
   };
 
   const handleResetBuilder = () => {
@@ -136,8 +287,11 @@ export function ActorBankTab({
     setBaseVoice("Kore");
     setAge("dewasa");
     setAccent("Indonesia baku");
+    setGender("neutral");
     setTraits(DEFAULT_TRAITS);
     setPersonalNotes("");
+    setIsDesignDescEdited(false);
+    setDesignError(null);
   };
 
   const handleSubmitBuilder = (e: React.FormEvent) => {
@@ -150,7 +304,6 @@ export function ActorBankTab({
       editingId ??
       `actor-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-    // Pertahankan isPreset, presetKey, dan metadata clone saat mengedit aktor yang sudah ada
     const updatedActor: ActorProfile = existing
       ? {
           ...existing,
@@ -159,6 +312,7 @@ export function ActorBankTab({
           baseVoice,
           age,
           accent,
+          gender,
           traits: { ...traits },
           personalNotes: personalNotes.trim(),
         }
@@ -168,6 +322,7 @@ export function ActorBankTab({
           baseVoice,
           age,
           accent,
+          gender,
           traits: { ...traits },
           personalNotes: personalNotes.trim(),
           voiceSource: "gemini",
@@ -185,14 +340,92 @@ export function ActorBankTab({
     }
   };
 
-  const handlePreviewVoice = (voiceName: string) => {
-    if (voicePreviewUrls[voiceName]) {
-      playVoicePreviewElement(voiceName);
+  const handleDesignVoice = async () => {
+    if (isDesigningVoice) return;
+    const cleanName = name.trim() || "Suara Deskripsi Baru";
+    const cleanDesc = designDescription.trim();
+    if (!cleanDesc) {
+      setDesignError("Isi deskripsi suara terlebih dahulu.");
       return;
     }
 
-    pendingAutoPlayVoiceRef.current = voiceName;
-    onPreviewVoice(voiceName);
+    setIsDesigningVoice(true);
+    setDesignError(null);
+    setBuilderSavedBanner(null);
+    if (designSampleUrlRef.current?.startsWith("blob:")) {
+      URL.revokeObjectURL(designSampleUrlRef.current);
+      setDesignSampleUrl(null);
+    }
+
+    try {
+      const res = await designVoice({
+        displayName: cleanName,
+        description: cleanDesc.slice(0, 500),
+        gender,
+        languageCode: "id-ID",
+      });
+      if (!isMountedRef.current) return;
+
+      if (res.sampleAudio) {
+        const { wavBytes } = base64AudioToWavBytes(
+          res.sampleAudio,
+          res.sampleMimeType
+        );
+        const url = createWavBlobUrl(wavBytes);
+        setDesignSampleUrl(url);
+        requestAnimationFrame(() => {
+          const el = document.getElementById(
+            "designed-voice-sample-audio"
+          ) as HTMLAudioElement | null;
+          if (el) {
+            el.currentTime = 0;
+            void el.play().catch(() => {});
+          }
+        });
+      }
+
+      const newActor: ActorProfile = {
+        id: `designed-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: res.displayName || cleanName,
+        baseVoice,
+        age,
+        accent,
+        gender,
+        traits: { ...traits },
+        personalNotes: personalNotes.trim() || cleanDesc,
+        voiceSource: "designed-gemini",
+        clonedVoiceId: res.voiceId,
+        cloneProvider: "Gemini Voice Design",
+        cloneSampleSummary: cleanDesc,
+      };
+      onSaveActor(newActor);
+      setBuilderSavedBanner(
+        `Suara kustom "${newActor.name}" berhasil dibuat dari deskripsi dan disimpan ke Bank Aktor.`
+      );
+      void refreshCustomCount();
+    } catch (err) {
+      if (isMountedRef.current) {
+        setDesignError(
+          err instanceof Error
+            ? err.message
+            : "Gagal membuat suara dari deskripsi."
+        );
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsDesigningVoice(false);
+      }
+    }
+  };
+
+  const handlePreviewVoice = (voiceIdOrName: string) => {
+    if (voicePreviewUrls[voiceIdOrName]) {
+      playVoicePreviewElement(`voice-audio-${voiceIdOrName}`);
+      return;
+    }
+
+    pendingAutoPlayVoiceRef.current = voiceIdOrName;
+    onPreviewVoice(voiceIdOrName);
   };
 
   const missingPresetsCount = DEFAULT_ACTOR_PRESETS.filter(
@@ -209,6 +442,8 @@ export function ActorBankTab({
     return v.toLowerCase().includes(q) || note.includes(q);
   });
 
+  const isBaseVoiceInDefault30 = GEMINI_VOICES.includes(baseVoice);
+
   return (
     <div className="space-y-8">
       {/* Bagian 1: Pembuat Aktor & Daftar Aktor Tersimpan */}
@@ -224,18 +459,25 @@ export function ActorBankTab({
                 {editingId ? "Ubah Profil Aktor" : "Pembuat Aktor"}
               </h2>
               <p className="text-xs text-[#9CA3AF] mt-0.5">
-                Racik suara dasar, usia, logat, dan karakter untuk membentuk blok AUDIO PROFILE.
+                Pilih suara dasar atau buat suara baru dari deskripsi bahasa Inggris untuk akun Gemini Anda.
               </p>
             </div>
-            {editingId && (
-              <button
-                type="button"
-                onClick={handleResetBuilder}
-                className="text-xs text-[#E5A93C] hover:underline"
-              >
-                + Buat baru saja
-              </button>
-            )}
+            <div className="flex items-center gap-3">
+              <span className="font-mono tabular-nums text-[11px] text-[#E5A93C]">
+                {customVoiceCount !== null
+                  ? `${customVoiceCount}/${MAX_CUSTOM_VOICES_QUOTA} suara kustom di akun`
+                  : `—/${MAX_CUSTOM_VOICES_QUOTA} suara kustom di akun`}
+              </span>
+              {editingId && (
+                <button
+                  type="button"
+                  onClick={handleResetBuilder}
+                  className="text-xs text-[#E5A93C] hover:underline"
+                >
+                  + Buat baru saja
+                </button>
+              )}
+            </div>
           </div>
 
           {/* 7 Peran Siap Pakai */}
@@ -282,7 +524,7 @@ export function ActorBankTab({
                 htmlFor="actor-voice-select"
                 className="block text-xs font-medium text-[#D1D5DB] mb-1.5"
               >
-                Suara Dasar Gemini (30 Pilihan)
+                Suara Dasar Gemini
               </label>
               <select
                 id="actor-voice-select"
@@ -290,6 +532,11 @@ export function ActorBankTab({
                 onChange={(e) => setBaseVoice(e.target.value)}
                 className="w-full min-h-[40px] rounded-lg border border-white/[0.08] bg-[#0C0D10] px-3 py-2 text-sm text-[#F3F4F6] focus:border-[#E5A93C] focus:outline-none"
               >
+                {!isBaseVoiceInDefault30 && (
+                  <option value={baseVoice}>
+                    Perpustakaan: {baseVoice}
+                  </option>
+                )}
                 {GEMINI_VOICES.map((voice) => (
                   <option key={voice} value={voice}>
                     {voice}
@@ -299,9 +546,9 @@ export function ActorBankTab({
             </div>
           </div>
 
-          {/* Usia & Logat */}
+          {/* Usia, Logat, & Gender */}
           <div className="space-y-2">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label
                   htmlFor="actor-age-select"
@@ -343,12 +590,33 @@ export function ActorBankTab({
                   ))}
                 </select>
               </div>
+
+              <div>
+                <label
+                  htmlFor="actor-gender-select"
+                  className="block text-xs font-medium text-[#D1D5DB] mb-1.5"
+                >
+                  Gender (Desain Suara)
+                </label>
+                <select
+                  id="actor-gender-select"
+                  value={gender}
+                  onChange={(e) =>
+                    setGender(e.target.value as "male" | "female" | "neutral")
+                  }
+                  className="w-full min-h-[40px] rounded-lg border border-white/[0.08] bg-[#0C0D10] px-3 py-2 text-sm text-[#F3F4F6] focus:border-[#E5A93C] focus:outline-none"
+                >
+                  <option value="neutral">Netral</option>
+                  <option value="male">Pria</option>
+                  <option value="female">Wanita</option>
+                </select>
+              </div>
             </div>
 
-            <p className="flex items-center gap-1.5 text-[11px] text-[#9CA3AF]">
-              <Info className="w-3.5 h-3.5 text-[#E5A93C] shrink-0" />
+            <p className="flex items-start gap-1.5 text-[11px] text-[#9CA3AF]">
+              <Info className="w-3.5 h-3.5 text-[#E5A93C] shrink-0 mt-0.5" />
               <span>
-                Logat dan usia dibuat lewat arahan teks ke model, hasilnya bisa bervariasi.
+                Berat/tekstur/usia/logat hanya dipakai saat membuat suara dari deskripsi; suara bawaan menentukan identitasnya. Hanya Tempo (cepat/lambat) dan Ekspresi yang masuk ke gaya sintesis.
               </span>
             </p>
           </div>
@@ -427,14 +695,86 @@ export function ActorBankTab({
             />
           </div>
 
-          {/* Pratinjau AUDIO PROFILE */}
-          <div className="rounded-lg border border-white/[0.06] bg-[#0C0D10] p-3">
-            <span className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
-              Pratinjau kalimat arahan (AUDIO PROFILE):
-            </span>
-            <p className="text-xs leading-relaxed text-[#D1D5DB]">
-              {buildAudioProfileText(previewDraftActor)}
-            </p>
+          {/* Desain Suara Baru dari Deskripsi (Voice Design Gemini 3.8) */}
+          <div className="rounded-xl border border-[#E5A93C]/25 bg-[#13151A] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#F3F4F6]">
+                Deskripsi Suara Baru (Bahasa Inggris, untuk Voice Design)
+              </span>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsDesignDescEdited(false);
+                    setDesignDescription(
+                      buildVoiceDesignDescription({ age, accent, traits, gender })
+                    );
+                  }}
+                  className="text-[11px] text-[#9CA3AF] hover:text-[#E5A93C]"
+                >
+                  Susun dari pengaturan
+                </button>
+                <span className="font-mono tabular-nums text-[11px] text-[#9CA3AF]">
+                  {designDescription.length}/500
+                </span>
+              </div>
+            </div>
+            <textarea
+              rows={2}
+              maxLength={500}
+              value={designDescription}
+              onChange={(e) => {
+                setIsDesignDescEdited(true);
+                setDesignDescription(e.target.value.slice(0, 500));
+              }}
+              placeholder="A middle-aged Javanese-accented Indonesian man, warm deep voice, measured pace."
+              className="w-full rounded-lg border border-white/[0.08] bg-[#0C0D10] px-3 py-2 text-xs text-[#F3F4F6] placeholder-[#6B7280] focus:border-[#E5A93C] focus:outline-none"
+            />
+
+            {designError && (
+              <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-200">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+                <span>{designError}</span>
+              </div>
+            )}
+
+            {designSampleUrl && (
+              <div className="rounded-lg border border-white/[0.08] bg-[#0C0D10] p-2.5 space-y-1.5">
+                <span className="block text-[11px] text-[#9CA3AF]">
+                  Contoh audio suara hasil deskripsi:
+                </span>
+                <audio
+                  id="designed-voice-sample-audio"
+                  controls
+                  src={designSampleUrl}
+                  className="w-full h-9"
+                />
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-[#9CA3AF]">
+                Menghasilkan ID suara kustom tersimpan di akun Gemini Anda.
+              </span>
+              <button
+                type="button"
+                disabled={isDesigningVoice || !designDescription.trim()}
+                onClick={() => void handleDesignVoice()}
+                className="inline-flex items-center gap-2 min-h-[38px] px-4 py-2 rounded-lg border border-[#E5A93C]/50 bg-[#E5A93C]/15 text-xs font-semibold text-[#FDE68A] hover:bg-[#E5A93C]/25 disabled:opacity-45 whitespace-nowrap transition-colors"
+              >
+                {isDesigningVoice ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Membuat suara...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Buat suara baru dari deskripsi</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           {builderSavedBanner && (
@@ -522,13 +862,8 @@ export function ActorBankTab({
                         <p className="text-sm font-semibold text-[#F3F4F6] truncate">
                           {actor.name}
                         </p>
-                        <p className="text-xs text-[#9CA3AF] mt-0.5">
-                          Suara {actor.baseVoice} · {actor.age} · {actor.accent}
-                          {actor.voiceSource === "cloned-gemini"
-                            ? " · Racikan Clone"
-                            : actor.voiceSource === "external-clone"
-                            ? " · Clone Eksternal"
-                            : ""}
+                        <p className="text-xs text-[#9CA3AF] mt-0.5 truncate">
+                          {getActorSourceSubtitle(actor)}
                         </p>
                       </div>
                     )}
@@ -578,7 +913,172 @@ export function ActorBankTab({
         </div>
       </div>
 
-      {/* Bagian 2: Daftar 30 Suara Bawaan Gemini (Tanpa Deskripsi Karangan) */}
+      {/* Bagian 2: Perpustakaan Suara Indonesia (Google Voice Library id-ID) */}
+      <section className="rounded-xl border border-white/[0.08] bg-[#191C23] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.07]">
+          <div>
+            <h2 className="font-display text-base md:text-lg font-semibold text-[#F3F4F6] flex items-center gap-2">
+              <Globe className="w-4 h-4 text-[#E5A93C]" />
+              <span>Perpustakaan Suara Indonesia</span>
+            </h2>
+            <p className="text-xs text-[#9CA3AF] mt-0.5">
+              Suara bawaan katalog Google berbahasa Indonesia (id-ID). Dengarkan contoh lalu klik &ldquo;Pakai&rdquo; untuk memasukkan ID-nya ke Pembuat Aktor.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <select
+              aria-label="Filter gender perpustakaan suara"
+              value={libraryGender}
+              onChange={(e) => setLibraryGender(e.target.value)}
+              className="min-h-[40px] rounded-lg border border-white/[0.08] bg-[#0C0D10] px-3 py-2 text-xs text-[#F3F4F6] focus:border-[#E5A93C] focus:outline-none"
+            >
+              <option value="">Semua Gender</option>
+              <option value="male">Pria</option>
+              <option value="female">Wanita</option>
+              <option value="neutral">Netral</option>
+            </select>
+
+            <div className="relative flex-1 sm:w-56">
+              <Search className="w-4 h-4 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                value={librarySearch}
+                onChange={(e) => setLibrarySearch(e.target.value)}
+                placeholder="Cari suara Indonesia..."
+                className="w-full min-h-[40px] rounded-lg border border-white/[0.08] bg-[#0C0D10] pl-9 pr-3 py-2 text-xs text-[#F3F4F6] placeholder-[#6B7280] focus:border-[#E5A93C] focus:outline-none"
+              />
+            </div>
+          </div>
+        </div>
+
+        {libraryError && (
+          <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-200">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+            <span>{libraryError}</span>
+          </div>
+        )}
+
+        {libraryLoading ? (
+          <div className="flex items-center justify-center gap-2 py-8 text-xs text-[#9CA3AF]">
+            <Loader2 className="w-4 h-4 animate-spin text-[#E5A93C]" />
+            <span>Memuat Perpustakaan Suara Indonesia...</span>
+          </div>
+        ) : libraryVoices.length === 0 ? (
+          <p className="text-xs text-[#9CA3AF] py-4">
+            Tidak ada suara ditemukan untuk pencarian atau filter saat ini.
+          </p>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {libraryVoices.map((item) => {
+                const isLoading = previewLoadingVoice === item.id;
+                const audioUrl = voicePreviewUrls[item.id];
+                const errorMsg = voicePreviewErrors[item.id];
+
+                return (
+                  <div
+                    key={item.id}
+                    className="rounded-lg border border-white/[0.07] bg-[#13151A] p-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-display text-sm font-semibold text-[#F3F4F6] truncate">
+                          {item.displayName}
+                        </p>
+                        <p className="text-[11px] text-[#9CA3AF] mt-0.5 truncate">
+                          {[item.gender, item.accent, item.languageCode]
+                            .filter(Boolean)
+                            .join(" · ") || item.id}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBaseVoice(item.id);
+                            setBuilderSavedBanner(
+                              `Suara "${item.displayName}" dari Perpustakaan Indonesia dipilih di Pembuat Aktor.`
+                            );
+                          }}
+                          className="min-h-[32px] px-2.5 py-1 rounded-md border border-white/[0.08] text-[11px] font-medium text-[#D1D5DB] hover:border-white/20"
+                        >
+                          <Plus className="w-3 h-3 inline mr-1" />
+                          Pakai
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isLoading || (!audioUrl && isAnyTtsRunning)}
+                          onClick={() => handlePreviewVoice(item.id)}
+                          className="inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 rounded-md border border-[#E5A93C]/40 bg-[#E5A93C]/10 text-[11px] font-medium text-[#FDE68A] hover:bg-[#E5A93C]/20 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {isLoading ? (
+                            <>
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                              <span>Memuat...</span>
+                            </>
+                          ) : audioUrl ? (
+                            <>
+                              <Play className="w-3 h-3" />
+                              <span>Putar contoh</span>
+                            </>
+                          ) : (
+                            <>
+                              <Play className="w-3 h-3" />
+                              <span>Dengar contoh</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {item.description && (
+                      <p className="text-[11px] text-[#D1D5DB] leading-relaxed line-clamp-2">
+                        {item.description}
+                      </p>
+                    )}
+
+                    {errorMsg && (
+                      <div className="flex items-start gap-1.5 text-[11px] text-red-300">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-400" />
+                        <span>{errorMsg}</span>
+                      </div>
+                    )}
+
+                    {audioUrl && (
+                      <audio
+                        id={`voice-audio-${item.id}`}
+                        data-voice-preview="true"
+                        controls
+                        src={audioUrl}
+                        className="w-full h-8"
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {libraryNextToken && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  disabled={libraryLoadingMore}
+                  onClick={() => void handleLoadMoreLibrary()}
+                  className="inline-flex items-center gap-2 min-h-[38px] px-4 py-2 rounded-lg border border-white/[0.1] bg-[#13151A] text-xs font-medium text-[#E5E7EB] hover:border-[#E5A93C]/45 disabled:opacity-45"
+                >
+                  {libraryLoadingMore && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  )}
+                  <span>Muat lebih banyak</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Bagian 3: Daftar 30 Suara Bawaan Gemini */}
       <section className="rounded-xl border border-white/[0.08] bg-[#191C23] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.07]">
           <div>

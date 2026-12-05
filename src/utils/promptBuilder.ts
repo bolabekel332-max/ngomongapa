@@ -4,19 +4,25 @@ import {
   VOCALIZATION_TAGS,
 } from "../data/presets";
 import type {
+  AccentOption,
   ActorProfile,
+  ActorTraits,
+  AgeCategory,
   DialogueLine,
   EmotionId,
   ScenePreset,
 } from "../types/studio";
 
 export const MAX_SCRIPT_BYTES = 4000;
-export const MAX_TOTAL_BYTES = 8000;
 export const WARNING_SCRIPT_BYTES = 3200;
-export const WARNING_TOTAL_BYTES = 6800;
+export const MAX_STYLE_CHARS = 200;
 
 export function getUtf8ByteLength(text: string): number {
   return new TextEncoder().encode(text).length;
+}
+
+export function resolveSynthesisVoice(actor: ActorProfile): string {
+  return actor.clonedVoiceId?.trim() || actor.baseVoice;
 }
 
 export function intensityToIndonesianAdverb(intensity: number): string {
@@ -24,6 +30,13 @@ export function intensityToIndonesianAdverb(intensity: number): string {
   if (intensity <= 33) return "sedikit";
   if (intensity <= 68) return "cukup";
   return "sangat";
+}
+
+export function intensityToEnglishAdverb(intensity: number): string {
+  if (intensity <= 0) return "";
+  if (intensity <= 33) return "slightly";
+  if (intensity <= 68) return "fairly";
+  return "very";
 }
 
 function describeTraitPair(
@@ -74,26 +87,106 @@ export function buildAudioProfileText(actor: ActorProfile): string {
   ].join("\n");
 }
 
+export function buildVoiceDesignDescription(params: {
+  age: AgeCategory;
+  accent: AccentOption;
+  traits: ActorTraits;
+  gender?: "male" | "female" | "neutral";
+}): string {
+  const { age, accent, traits, gender = "neutral" } = params;
+
+  const ageMap: Record<AgeCategory, string> = {
+    anak: "child",
+    remaja: "teenage",
+    "anak muda": "young adult",
+    dewasa: "adult",
+    "paruh baya": "middle-aged",
+    lansia: "elderly",
+  };
+
+  const genderNoun =
+    gender === "male"
+      ? age === "anak" || age === "remaja"
+        ? "boy"
+        : "man"
+      : gender === "female"
+      ? age === "anak" || age === "remaja"
+        ? "girl"
+        : "woman"
+      : "speaker";
+
+  const accentMap: Record<AccentOption, string> = {
+    "Indonesia baku": "standard Indonesian",
+    Jawa: "Javanese-accented Indonesian",
+    Sunda: "Sundanese-accented Indonesian",
+    Betawi: "Betawi-accented Indonesian",
+    Batak: "Batak-accented Indonesian",
+    Minang: "Minang-accented Indonesian",
+    Bugis: "Bugis-accented Indonesian",
+    Medan: "Medan-accented Indonesian",
+  };
+
+  const parts: string[] = [];
+  if (traits.weight <= 30) parts.push("deep, resonant voice");
+  else if (traits.weight <= 44) parts.push("warm, slightly deep voice");
+  else if (traits.weight >= 70) parts.push("light, high-pitched voice");
+  else if (traits.weight >= 57) parts.push("bright, slightly light voice");
+
+  if (traits.rasp <= 30) parts.push("raspy and gravelly texture");
+  else if (traits.rasp <= 44) parts.push("slightly gravelly");
+  else if (traits.rasp >= 70) parts.push("smooth and clear texture");
+  else if (traits.rasp >= 57) parts.push("clean, gentle tone");
+
+  if (traits.pace <= 30) parts.push("speaking rapidly");
+  else if (traits.pace >= 70) parts.push("speaking slowly");
+  else parts.push("measured pace");
+
+  if (traits.emotionRange <= 30) parts.push("calm and restrained");
+  else if (traits.emotionRange >= 70) parts.push("expressive and lively");
+
+  const lead = `A ${ageMap[age]} ${accentMap[accent]} ${genderNoun}`;
+  const detail = parts.length > 0 ? `, ${parts.join(", ")}` : "";
+  return `${lead}${detail}.`.slice(0, 500);
+}
+
 const INDONESIAN_TAG_SYNONYMS: Array<[RegExp, string]> = [
-  [/\[\s*(tertawa|ketawa|tawa)\s*\]/gi, "[laughing]"],
-  [/\[\s*(terkekeh|kekeh|cekikikan)\s*\]/gi, "[chuckles]"],
-  [/\[\s*(menghela\s+napas|menghela\s+nafas|hela\s+napas|hela\s+nafas|napas)\s*\]/gi, "[sighs]"],
-  [/\[\s*(terisak|menangis|isak|nangis)\s*\]/gi, "[crying]"],
-  [/\[\s*(berbisik|bisik)\s*\]/gi, "[whispering]"],
-  [/\[\s*(berteriak|teriak|membentak)\s*\]/gi, "[shouting]"],
-  [/\[\s*(batuk\s+kecil|batuk|berdeham|deham)\s*\]/gi, "[clears throat]"],
-  [/\[\s*(jeda\s+pendek|jeda\s+singkat)\s*\]/gi, "[short pause]"],
-  [/\[\s*(jeda\s+panjang|jeda\s+lama|jeda)\s*\]/gi, "[long pause]"],
+  [/\[\s*(tertawa|ketawa|tawa)\s*\]/gi, "<laugh>"],
+  [/\[\s*(terkekeh|kekeh|cekikikan)\s*\]/gi, "<chuckle>"],
+  [/\[\s*(menghela\s+napas|menghela\s+nafas|hela\s+napas|hela\s+nafas|napas)\s*\]/gi, "<sigh>"],
+  [/\[\s*(terisak|menangis|isak|nangis)\s*\]/gi, "<cry>"],
+  [/\[\s*(berbisik|bisik)\s*\]/gi, "<whispers>"],
+  [/\[\s*(berteriak|teriak|membentak)\s*\]/gi, "<shout>"],
+  [/\[\s*(batuk\s+kecil|batuk|berdeham|deham)\s*\]/gi, "<cough>"],
+  [/\[\s*(jeda\s+pendek|jeda\s+singkat)\s*\]/gi, "<short pause>"],
+  [/\[\s*(jeda\s+panjang|jeda\s+lama|jeda)\s*\]/gi, "<long pause>"],
+];
+
+const LEGACY_ENGLISH_BRACKET_TAGS: Array<[RegExp, string]> = [
+  [/\[\s*laughing\s*\]/gi, "<laugh>"],
+  [/\[\s*chuckles?\s*\]/gi, "<chuckle>"],
+  [/\[\s*sighs?\s*\]/gi, "<sigh>"],
+  [/\[\s*crying\s*\]/gi, "<cry>"],
+  [/\[\s*whispers?\s*\]/gi, "<whispers>"],
+  [/\[\s*whispering\s*\]/gi, "<whispers>"],
+  [/\[\s*shouting\s*\]/gi, "<shout>"],
+  [/\[\s*clears\s+throat\s*\]/gi, "<cough>"],
+  [/\[\s*short\s+pause\s*\]/gi, "<short pause>"],
+  [/\[\s*long\s+pause\s*\]/gi, "<long pause>"],
 ];
 
 export function translateIndonesianTagsToEnglish(text: string): string {
   let result = text;
   for (const tag of VOCALIZATION_TAGS) {
-    const inner = tag.editorToken.slice(1, -1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const inner = tag.editorToken
+      .slice(1, -1)
+      .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const regex = new RegExp(`\\[\\s*${inner}\\s*\\]`, "gi");
     result = result.replace(regex, tag.modelToken);
   }
   for (const [pattern, replacement] of INDONESIAN_TAG_SYNONYMS) {
+    result = result.replace(pattern, replacement);
+  }
+  for (const [pattern, replacement] of LEGACY_ENGLISH_BRACKET_TAGS) {
     result = result.replace(pattern, replacement);
   }
   return result;
@@ -101,7 +194,7 @@ export function translateIndonesianTagsToEnglish(text: string): string {
 
 /**
  * Menghapus awalan "Nama:" jika tidak sengaja tertulis di isi teks baris dialog,
- * agar model hanya menerima blok arahan dan kalimat yang diucapkan.
+ * agar model hanya menerima kalimat yang diucapkan.
  */
 export function stripSpeakerPrefix(text: string, speakerName?: string): string {
   let cleaned = text.trim();
@@ -115,23 +208,36 @@ export function stripSpeakerPrefix(text: string, speakerName?: string): string {
   return cleaned.trim();
 }
 
-export function buildEmotionDirectorNote(
-  emotion: EmotionId,
-  intensity: number
-): string {
-  if (emotion === "netral" || intensity <= 0) {
-    return "Emosi dasar: netral dan wajar.";
-  }
-  const found = EMOTION_OPTIONS.find((e) => e.id === emotion);
-  const adverb = intensityToIndonesianAdverb(intensity);
-  if (!found) return "";
-  return `Nuansa emosi: ${adverb} ${found.label.toLowerCase()} (${found.promptDesc}) pada intensitas ${intensity}/100.`;
-}
-
 export function getScenePresetById(sceneId: string): ScenePreset {
   return (
     SCENE_PRESETS.find((s) => s.id === sceneId) ?? SCENE_PRESETS[0]
   );
+}
+
+export function buildEmotionStylePhrase(
+  emotion: EmotionId,
+  intensity: number
+): string {
+  if (emotion === "netral" || intensity <= 0) return "";
+  const found = EMOTION_OPTIONS.find((e) => e.id === emotion);
+  if (!found || !found.styleEn) return "";
+  const adverb = intensityToEnglishAdverb(intensity);
+  return adverb ? `${adverb} ${found.styleEn}` : found.styleEn;
+}
+
+function clampStyleLength(raw: string): string {
+  const singleLine = raw.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+  if (singleLine.length <= MAX_STYLE_CHARS) return singleLine;
+  const sliced = singleLine.slice(0, MAX_STYLE_CHARS);
+  const lastComma = sliced.lastIndexOf(",");
+  if (lastComma > 120) {
+    return sliced.slice(0, lastComma).trim();
+  }
+  const lastSpace = sliced.lastIndexOf(" ");
+  if (lastSpace > 140) {
+    return sliced.slice(0, lastSpace).trim();
+  }
+  return sliced.trim();
 }
 
 export function buildDirectorPromptParts(
@@ -139,40 +245,41 @@ export function buildDirectorPromptParts(
   actor: ActorProfile,
   overrideScriptText?: string
 ): {
-  fullPrompt: string;
   translatedScript: string;
-  directorBlock: string;
-  scriptBytes: number;
-  totalBytes: number;
+  styleText: string;
 } {
-  const audioProfile = buildAudioProfileText(actor);
   const scenePreset = getScenePresetById(line.sceneId);
-  const sceneText = (line.customSceneText || scenePreset.scenePrompt).trim();
-  const baseDirector = (
-    line.customDirectorNotes || scenePreset.directorNotes
-  ).trim();
-  const emotionNote = buildEmotionDirectorNote(
+  const sceneStyle = (line.customStyleText || scenePreset.styleEn).trim();
+  const emotionStyle = buildEmotionStylePhrase(
     line.emotion,
     line.emotionIntensity
   );
 
-  const directorBlock = [
-    `AUDIO PROFILE:\n${audioProfile}`,
-    `THE SCENE:\n${sceneText}`,
-    `DIRECTOR'S NOTES:\n${baseDirector}${emotionNote ? `\n${emotionNote}` : ""}`,
-  ].join("\n\n");
+  const styleParts: string[] = [];
+  if (sceneStyle) styleParts.push(sceneStyle);
+  if (emotionStyle) styleParts.push(emotionStyle);
+
+  if (actor.traits.pace <= 30) {
+    styleParts.push("speaking rapidly");
+  } else if (actor.traits.pace >= 70) {
+    styleParts.push("speaking slowly");
+  }
+
+  if (actor.traits.emotionRange <= 30) {
+    styleParts.push("restrained delivery");
+  } else if (actor.traits.emotionRange >= 70) {
+    styleParts.push("expressive");
+  }
+
+  const styleText = clampStyleLength(styleParts.join(", "));
 
   const rawLineText = overrideScriptText ?? line.rawText;
   const withoutSpeakerPrefix = stripSpeakerPrefix(rawLineText, line.speakerName);
   const translatedScript = translateIndonesianTagsToEnglish(withoutSpeakerPrefix);
-  const fullPrompt = `${directorBlock}\n\n#### TRANSCRIPT\n${translatedScript}`;
 
   return {
-    fullPrompt,
     translatedScript,
-    directorBlock,
-    scriptBytes: getUtf8ByteLength(translatedScript),
-    totalBytes: getUtf8ByteLength(fullPrompt),
+    styleText,
   };
 }
 
@@ -195,16 +302,10 @@ function splitSentencesSafariSafe(paragraph: string): string[] {
 }
 
 /**
- * Memecah teks panjang agar setiap potongan memenuhi batas 4.000 byte teks
- * dan 8.000 byte total (termasuk blok arahan).
+ * Memecah teks panjang agar setiap potongan memenuhi batas 4.000 byte teks per permintaan.
  */
-export function splitScriptForLimits(
-  translatedScript: string,
-  directorBlock: string
-): string[] {
-  const overheadBytes = getUtf8ByteLength(`${directorBlock}\n\n#### TRANSCRIPT\n`);
-  const allowedByTotal = Math.max(400, MAX_TOTAL_BYTES - overheadBytes - 64);
-  const maxChunkBytes = Math.min(MAX_SCRIPT_BYTES - 32, allowedByTotal);
+export function splitScriptForLimits(translatedScript: string): string[] {
+  const maxChunkBytes = MAX_SCRIPT_BYTES - 32;
 
   if (getUtf8ByteLength(translatedScript) <= maxChunkBytes) {
     return [translatedScript];
@@ -239,7 +340,6 @@ export function splitScriptForLimits(
       continue;
     }
 
-    // Pecah per kalimat (kompatibel Safari iOS < 16.4 tanpa lookbehind)
     const sentences = splitSentencesSafariSafe(para);
     for (const sentence of sentences) {
       const sentCandidate = current ? `${current} ${sentence}` : sentence;
@@ -255,7 +355,6 @@ export function splitScriptForLimits(
         continue;
       }
 
-      // Fallback: pecah per kata jika satu kalimat sangat panjang
       const words = sentence.split(/\s+/);
       for (const word of words) {
         const wordCandidate = current ? `${current} ${word}` : word;
@@ -277,21 +376,13 @@ export function computeLineCacheKey(
   line: DialogueLine,
   actor: ActorProfile
 ): string {
+  const { translatedScript, styleText } = buildDirectorPromptParts(line, actor);
+  const voice = resolveSynthesisVoice(actor);
   const payload = JSON.stringify({
-    rawText: stripSpeakerPrefix(line.rawText, line.speakerName),
-    voice: actor.baseVoice,
-    voiceSource: actor.voiceSource ?? "gemini",
-    clonedVoiceId: actor.clonedVoiceId ?? "",
-    age: actor.age,
-    accent: actor.accent,
-    traits: actor.traits,
-    sceneId: line.sceneId,
-    customSceneText: line.customSceneText.trim(),
-    customDirectorNotes: line.customDirectorNotes.trim(),
-    emotion: line.emotion,
-    emotionIntensity: line.emotionIntensity,
+    rawText: translatedScript,
+    voice,
+    styleText,
   });
-  // FNV-1a lightweight deterministic hash
   let hash = 2166136261;
   for (let i = 0; i < payload.length; i++) {
     hash ^= payload.charCodeAt(i);
@@ -406,7 +497,6 @@ export function parseRawScriptToLines(
   const usedOldIndices = new Set<number>();
   const results: Array<DialogueLine | null> = new Array(parsedRows.length).fill(null);
 
-  // (a) Cocokkan persis speakerName + rawText terlebih dahulu (tiap baris lama maks 1x)
   parsedRows.forEach((parsed, newIdx) => {
     const matchIdx = existingLines.findIndex(
       (old, oldIdx) =>
@@ -420,7 +510,6 @@ export function parseRawScriptToLines(
     }
   });
 
-  // (b) & (c) Untuk yang belum cocok: cek indeks sama dengan pembicara sama, atau buat baris baru
   return parsedRows.map((parsed, idx) => {
     const exactReuse = results[idx];
     if (exactReuse) return exactReuse;
@@ -438,8 +527,7 @@ export function parseRawScriptToLines(
         speakerName: parsed.speakerName,
         rawText: parsed.rawText,
         sceneId: oldAtSameIdx.sceneId,
-        customSceneText: oldAtSameIdx.customSceneText,
-        customDirectorNotes: oldAtSameIdx.customDirectorNotes,
+        customStyleText: oldAtSameIdx.customStyleText,
         emotion: oldAtSameIdx.emotion,
         emotionIntensity: oldAtSameIdx.emotionIntensity,
         overlapMs: oldAtSameIdx.overlapMs,
@@ -452,8 +540,7 @@ export function parseRawScriptToLines(
       speakerName: parsed.speakerName,
       rawText: parsed.rawText,
       sceneId: defaultScene.id,
-      customSceneText: defaultScene.scenePrompt,
-      customDirectorNotes: defaultScene.directorNotes,
+      customStyleText: defaultScene.styleEn,
       emotion: "netral",
       emotionIntensity: 50,
       overlapMs: idx === 0 ? 0 : -200,

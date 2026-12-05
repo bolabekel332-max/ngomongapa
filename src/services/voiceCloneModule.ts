@@ -6,9 +6,11 @@ import type {
   VoiceCloneProviderStatus,
   VoiceCloneRequest,
   VoiceCloneResult,
+  VoiceLibraryItem,
 } from "../types/studio";
 
 export const MAX_CLONE_SAMPLE_BYTES = 4.5 * 1024 * 1024;
+export const MAX_REPLICATE_WAV_BYTES = 3 * 1024 * 1024;
 
 export interface VoiceCloneProvider {
   getStatus(): VoiceCloneProviderStatus;
@@ -26,7 +28,7 @@ interface AnalyzeServerResponse {
   error?: string;
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
+export function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -45,20 +47,150 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+async function parseJsonOrThrow<T>(
+  response: Response,
+  fallbackError: string
+): Promise<T> {
+  const contentType = response.headers.get("content-type") || "";
+  if (!contentType.includes("application/json")) {
+    if (response.status === 413) {
+      throw new Error("Berkas terlalu besar.");
+    }
+    throw new Error(
+      `Server sedang memuat ulang atau belum siap merespons (status ${response.status}). Silakan tunggu beberapa detik lalu coba lagi.`
+    );
+  }
+  const data = (await response.json().catch(() => ({}))) as T & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(
+      data.error || `${fallbackError} (status ${response.status}). Silakan coba lagi.`
+    );
+  }
+  return data;
+}
+
+export async function replicateVoice(params: {
+  displayName: string;
+  sourceAudioBase64: string;
+  consentAudioBase64: string;
+}): Promise<{ voiceId: string; displayName: string; model: string }> {
+  const response = await fetch("/api/voices/replicate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  const data = await parseJsonOrThrow<{
+    voiceId?: string;
+    displayName?: string;
+    model?: string;
+  }>(response, "Gagal membuat replikasi suara");
+
+  if (!data.voiceId) {
+    throw new Error("Server tidak mengembalikan ID suara hasil replikasi.");
+  }
+  return {
+    voiceId: data.voiceId,
+    displayName: data.displayName || params.displayName,
+    model: data.model || "gemini-3.8-flash-tts",
+  };
+}
+
+export async function designVoice(params: {
+  displayName: string;
+  description: string;
+  gender?: "male" | "female" | "neutral";
+  languageCode?: string;
+}): Promise<{
+  voiceId: string;
+  displayName: string;
+  sampleAudio: string | null;
+  sampleMimeType: string;
+}> {
+  const response = await fetch("/api/voices/design", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  const data = await parseJsonOrThrow<{
+    voiceId?: string;
+    displayName?: string;
+    sampleAudio?: string | null;
+    sampleMimeType?: string;
+  }>(response, "Gagal membuat suara baru dari deskripsi");
+
+  if (!data.voiceId) {
+    throw new Error("Server tidak mengembalikan ID suara baru.");
+  }
+  return {
+    voiceId: data.voiceId,
+    displayName: data.displayName || params.displayName,
+    sampleAudio: data.sampleAudio ?? null,
+    sampleMimeType: data.sampleMimeType || "audio/wav",
+  };
+}
+
+export async function fetchCustomVoiceCount(): Promise<number> {
+  const response = await fetch("/api/voices/custom-count");
+  const data = await parseJsonOrThrow<{ count?: number }>(
+    response,
+    "Gagal memeriksa jumlah suara kustom"
+  );
+  return typeof data.count === "number" ? data.count : 0;
+}
+
+export async function fetchVoiceLibrary(params?: {
+  search?: string;
+  gender?: string;
+  pageToken?: string;
+}): Promise<{ voices: VoiceLibraryItem[]; nextPageToken: string | null }> {
+  const qs = new URLSearchParams();
+  if (params?.search?.trim()) qs.set("search", params.search.trim());
+  if (params?.gender?.trim()) qs.set("gender", params.gender.trim());
+  if (params?.pageToken?.trim()) qs.set("page_token", params.pageToken.trim());
+
+  const queryStr = qs.toString();
+  const response = await fetch(
+    `/api/voices/library${queryStr ? `?${queryStr}` : ""}`
+  );
+  const data = await parseJsonOrThrow<{
+    voices?: VoiceLibraryItem[];
+    nextPageToken?: string | null;
+  }>(response, "Gagal memuat Perpustakaan Suara Indonesia");
+
+  return {
+    voices: Array.isArray(data.voices) ? data.voices : [],
+    nextPageToken: data.nextPageToken ?? null,
+  };
+}
+
+export async function deleteGoogleVoice(voiceId: string): Promise<void> {
+  const cleanId = voiceId.replace(/^voices\//, "").trim();
+  if (!cleanId) return;
+  const response = await fetch(
+    `/api/voices/${encodeURIComponent(cleanId)}`,
+    { method: "DELETE" }
+  );
+  await parseJsonOrThrow<{ ok?: boolean }>(
+    response,
+    "Gagal menghapus suara dari akun Google"
+  );
+}
+
 /**
- * Implementasi aktif menggunakan model Gemini bawaan:
- * menganalisis sampel audio lewat gemini-4-hydrogen, lalu meracik
- * ActorProfile yang cocok untuk disintesis lewat gemini-3.1-flash-tts-preview.
- * Kontrak VoiceCloneProvider tetap modular agar mudah diganti ke API eksternal nanti.
+ * Pencocok perkiraan menggunakan model Gemini:
+ * menganalisis sampel audio lewat gemini-4-hydrogen, lalu memilih suara bawaan terdekat
+ * untuk disintesis lewat gemini-3.8-flash-tts.
  */
 class GeminiVoiceProfileCloneProvider implements VoiceCloneProvider {
   getStatus(): VoiceCloneProviderStatus {
     return {
       supported: true,
-      mode: "gemini-profile-match",
-      providerName: "Gemini Audio Matcher",
+      mode: "gemini-replicated",
+      providerName: "Replikasi Suara Asli Gemini",
       reasonId:
-        "Aktif memakai Gemini bawaan: sistem menganalisis sampel suara Anda lalu mencocokkannya ke suara dasar dan racikan AUDIO PROFILE terdekat.",
+        "Rekam suara referensi dan frasa izin persis untuk membuat model replikasi suara asli di akun Gemini Anda.",
     };
   }
 
@@ -97,22 +229,13 @@ class GeminiVoiceProfileCloneProvider implements VoiceCloneProvider {
       }),
     });
 
-    const contentType = response.headers.get("content-type") || "";
-    if (!contentType.includes("application/json")) {
-      throw new Error(
-        `Server sedang memuat ulang atau belum siap merespons (status ${response.status}). Silakan tunggu beberapa detik lalu coba lagi.`
-      );
-    }
+    const data = await parseJsonOrThrow<AnalyzeServerResponse>(
+      response,
+      "Gagal menganalisis sampel suara"
+    );
 
-    const data = (await response
-      .json()
-      .catch(() => ({}))) as AnalyzeServerResponse;
-
-    if (!response.ok || !data.matchedBaseVoice || !data.traits) {
-      throw new Error(
-        data.error ||
-          `Gagal menganalisis sampel suara (status ${response.status}). Silakan coba lagi.`
-      );
+    if (!data.matchedBaseVoice || !data.traits) {
+      throw new Error("Gagal menganalisis sampel suara. Silakan coba lagi.");
     }
 
     const id = `clone-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -133,7 +256,7 @@ class GeminiVoiceProfileCloneProvider implements VoiceCloneProvider {
         emotionRange: data.traits.emotionRange,
       },
       personalNotes: data.personalNotes || "",
-      voiceSource: "cloned-gemini",
+      voiceSource: "gemini",
       cloneProvider: "Gemini Audio Matcher",
       cloneSampleSummary: analysisSummary,
     };
@@ -150,7 +273,8 @@ class GeminiVoiceProfileCloneProvider implements VoiceCloneProvider {
   listClonedActors(actors: ActorProfile[]): ActorProfile[] {
     return actors.filter(
       (a) =>
-        a.voiceSource === "cloned-gemini" || a.voiceSource === "external-clone"
+        a.voiceSource === "replicated-gemini" ||
+        a.voiceSource === "designed-gemini"
     );
   }
 }

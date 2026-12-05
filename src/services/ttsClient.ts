@@ -6,10 +6,12 @@ import {
   estimateWavDurationSec,
 } from "../utils/audioEngine";
 import {
-  buildAudioProfileText,
   buildDirectorPromptParts,
+  resolveSynthesisVoice,
   splitScriptForLimits,
 } from "../utils/promptBuilder";
+
+export const PRIMARY_TTS_MODEL = "gemini-3.8-flash-tts";
 
 export class TtsApiError extends Error {
   status: number;
@@ -33,6 +35,7 @@ export class TtsApiError extends Error {
 interface ServerTtsResponse {
   audioBase64?: string;
   mimeType?: string;
+  model?: string;
   error?: string;
   code?: string;
   retryAfterSec?: number;
@@ -42,6 +45,7 @@ interface CachedChunkAudio {
   wavBytes: Uint8Array;
   sampleRate: number;
   mimeType: string;
+  model: string;
 }
 
 const MAX_CHUNK_CACHE_SIZE = 40;
@@ -58,14 +62,11 @@ function setChunkMemoryCache(key: string, value: CachedChunkAudio): void {
 }
 
 function hashChunkKey(
-  voiceName: string,
-  voiceSource: string | undefined,
-  clonedVoiceId: string | undefined,
-  openRouterModel: string | undefined,
-  directorBlock: string,
+  voice: string,
+  styleText: string,
   transcript: string
 ): string {
-  const raw = `${voiceName}::${voiceSource ?? "gemini"}::${clonedVoiceId ?? ""}::${openRouterModel ?? ""}::${directorBlock}::${transcript}`;
+  const raw = `${voice}::${styleText}::${transcript}`;
   let hash = 2166136261;
   for (let i = 0; i < raw.length; i++) {
     hash ^= raw.charCodeAt(i);
@@ -75,32 +76,28 @@ function hashChunkKey(
 }
 
 async function callServerTts(params: {
-  directorBlock: string;
   transcript: string;
-  voiceName: string;
-  voiceSource?: string;
-  clonedVoiceId?: string;
-  openRouterModel?: string;
+  style?: string;
+  voice: string;
   signal?: AbortSignal;
 }): Promise<CachedChunkAudio> {
+  const cleanStyle = params.style?.trim() || "";
   const response = await fetch("/api/tts", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      directorBlock: params.directorBlock,
       transcript: params.transcript,
-      voiceName: params.voiceName,
-      ...(params.voiceSource ? { voiceSource: params.voiceSource } : {}),
-      ...(params.clonedVoiceId ? { clonedVoiceId: params.clonedVoiceId } : {}),
-      ...(params.voiceSource === "openrouter" && params.openRouterModel
-        ? { openRouterModel: params.openRouterModel }
-        : {}),
+      ...(cleanStyle ? { style: cleanStyle } : {}),
+      voice: params.voice,
     }),
     signal: params.signal,
   });
 
   const contentType = response.headers.get("content-type") || "";
   if (!contentType.includes("application/json")) {
+    if (response.status === 413) {
+      throw new TtsApiError("Berkas terlalu besar.", 413);
+    }
     throw new TtsApiError(
       `Server sedang memuat ulang atau belum siap merespons (status ${response.status}). Silakan coba lagi sebentar.`,
       response.status
@@ -129,22 +126,22 @@ async function callServerTts(params: {
   }
 
   const mimeType = data.mimeType || "audio/l16;rate=24000";
+  const model = data.model || PRIMARY_TTS_MODEL;
   const { wavBytes, sampleRate } = base64AudioToWavBytes(
     data.audioBase64,
     mimeType
   );
-  return { wavBytes, sampleRate, mimeType };
+  return { wavBytes, sampleRate, mimeType, model };
 }
 
 /**
  * Menghasilkan audio untuk satu baris dialog.
- * - Mengirim { directorBlock, transcript, voiceName } ke server.
- * - Bila melebihi batas byte, dipecah per kalimat/paragraf dan tiap potongan di-cache di memori.
+ * - Mengirim { transcript, style?, voice } ke server.
+ * - Bila melebihi batas 4.000 byte, dipecah per kalimat/paragraf dan tiap potongan di-cache di memori.
  */
 export async function generateDialogueLineAudio(
   line: DialogueLine,
   actor: ActorProfile,
-  openRouterModel?: string,
   onChunkProgress?: (chunkIndex: number, totalChunks: number) => void,
   signal?: AbortSignal
 ): Promise<{
@@ -154,13 +151,11 @@ export async function generateDialogueLineAudio(
   chunksUsed: number;
   sampleRate: number;
   mimeType: string;
+  model: string;
 }> {
-  const { translatedScript, directorBlock } = buildDirectorPromptParts(
-    line,
-    actor
-  );
-
-  const chunks = splitScriptForLimits(translatedScript, directorBlock);
+  const { translatedScript, styleText } = buildDirectorPromptParts(line, actor);
+  const voice = resolveSynthesisVoice(actor);
+  const chunks = splitScriptForLimits(translatedScript);
   const chunkResults: CachedChunkAudio[] = [];
 
   for (let i = 0; i < chunks.length; i++) {
@@ -169,14 +164,7 @@ export async function generateDialogueLineAudio(
     }
     onChunkProgress?.(i + 1, chunks.length);
     const chunkText = chunks[i];
-    const cacheKey = hashChunkKey(
-      actor.baseVoice,
-      actor.voiceSource,
-      actor.clonedVoiceId,
-      openRouterModel,
-      directorBlock,
-      chunkText
-    );
+    const cacheKey = hashChunkKey(voice, styleText, chunkText);
     const cached = chunkMemoryCache.get(cacheKey);
     if (cached) {
       chunkResults.push(cached);
@@ -184,12 +172,9 @@ export async function generateDialogueLineAudio(
     }
 
     const res = await callServerTts({
-      directorBlock,
       transcript: chunkText,
-      voiceName: actor.baseVoice,
-      voiceSource: actor.voiceSource,
-      clonedVoiceId: actor.clonedVoiceId,
-      openRouterModel,
+      style: styleText,
+      voice,
       signal,
     });
     setChunkMemoryCache(cacheKey, res);
@@ -198,6 +183,9 @@ export async function generateDialogueLineAudio(
 
   const primaryRate = chunkResults[0]?.sampleRate ?? 24000;
   const primaryMime = chunkResults[0]?.mimeType ?? "audio/l16;rate=24000";
+  const fallbackChunk = chunkResults.find((c) => c.model !== PRIMARY_TTS_MODEL);
+  const usedModel = fallbackChunk?.model ?? chunkResults[0]?.model ?? PRIMARY_TTS_MODEL;
+
   const combinedWav = concatenateWavSegments(
     chunkResults.map((c) => c.wavBytes),
     primaryRate
@@ -212,6 +200,7 @@ export async function generateDialogueLineAudio(
     chunksUsed: chunks.length,
     sampleRate: primaryRate,
     mimeType: primaryMime,
+    model: usedModel,
   };
 }
 
@@ -220,45 +209,36 @@ export async function generateDialogueLineAudio(
  */
 export function clearChunkCacheForLine(
   line: DialogueLine,
-  actor: ActorProfile,
-  openRouterModel?: string
+  actor: ActorProfile
 ): void {
-  const { translatedScript, directorBlock } = buildDirectorPromptParts(
-    line,
-    actor
-  );
-  const chunks = splitScriptForLimits(translatedScript, directorBlock);
+  const { translatedScript, styleText } = buildDirectorPromptParts(line, actor);
+  const voice = resolveSynthesisVoice(actor);
+  const chunks = splitScriptForLimits(translatedScript);
   for (const chunkText of chunks) {
-    const cacheKey = hashChunkKey(
-      actor.baseVoice,
-      actor.voiceSource,
-      actor.clonedVoiceId,
-      openRouterModel,
-      directorBlock,
-      chunkText
-    );
+    const cacheKey = hashChunkKey(voice, styleText, chunkText);
     chunkMemoryCache.delete(cacheKey);
   }
 }
 
 /**
- * Menghasilkan contoh singkat Bahasa Indonesia untuk suara bawaan Gemini di Bank Aktor.
+ * Menghasilkan contoh singkat Bahasa Indonesia untuk suara bawaan / Voice Library.
  */
 export async function generateVoicePreviewAudio(
-  voiceName: string
-): Promise<{ wavBytes: Uint8Array; audioUrl: string; sampleRate: number; mimeType: string }> {
+  voice: string
+): Promise<{
+  wavBytes: Uint8Array;
+  audioUrl: string;
+  sampleRate: number;
+  mimeType: string;
+  model: string;
+}> {
   const transcript =
     "Halo! Ini contoh karakter suara saya dalam Bahasa Indonesia untuk proyek audio Anda.";
-  const directorBlock = [
-    "AUDIO PROFILE:\nPembicara uji coba suara berbahasa Indonesia.",
-    "THE SCENE:\nStudio rekaman suara yang jernih dan tenang.",
-    "DIRECTOR'S NOTES:\nBacakan kalimat berikut dengan artikulasi bersih, alami, dan ramah.",
-  ].join("\n\n");
 
   const res = await callServerTts({
-    directorBlock,
     transcript,
-    voiceName,
+    style: "natural and conversational",
+    voice,
   });
   const audioUrl = createWavBlobUrl(res.wavBytes);
   return {
@@ -266,11 +246,12 @@ export async function generateVoicePreviewAudio(
     audioUrl,
     sampleRate: res.sampleRate,
     mimeType: res.mimeType,
+    model: res.model,
   };
 }
 
 /**
- * Menghasilkan pratinjau suara untuk profil aktor hasil Clone Suara (memakai AUDIO PROFILE lengkap).
+ * Menghasilkan pratinjau suara untuk profil aktor hasil replikasi/desain/pencocokan.
  */
 export async function generateClonedActorPreviewAudio(
   actor: ActorProfile,
@@ -282,24 +263,20 @@ export async function generateClonedActorPreviewAudio(
   durationSec: number;
   sampleRate: number;
   mimeType: string;
+  model: string;
 }> {
   const transcript =
     sampleText?.trim() ||
-    "Halo! Ini contoh suara hasil racikan karakter untuk proyek naskah dialog Anda.";
-  const directorBlock = [
-    `AUDIO PROFILE:\n${buildAudioProfileText(actor)}`,
-    "THE SCENE:\nStudio rekaman suara yang hangat, akrab, dan bersih.",
-    `DIRECTOR'S NOTES:\nBacakan kalimat berikut dengan pembawaan alami mengikuti karakter vokal pada AUDIO PROFILE.${
-      actor.personalNotes ? ` ${actor.personalNotes}` : ""
-    }`,
-  ].join("\n\n");
+    "Halo! Ini contoh suara hasil kloning dan racikan karakter untuk proyek naskah dialog Anda.";
+
+  const styleParts: string[] = ["natural and conversational"];
+  if (actor.traits.pace <= 30) styleParts.push("speaking rapidly");
+  else if (actor.traits.pace >= 70) styleParts.push("speaking slowly");
 
   const res = await callServerTts({
-    directorBlock,
     transcript,
-    voiceName: actor.baseVoice,
-    voiceSource: actor.voiceSource,
-    clonedVoiceId: actor.clonedVoiceId,
+    style: styleParts.join(", "),
+    voice: resolveSynthesisVoice(actor),
     signal,
   });
   const audioUrl = createWavBlobUrl(res.wavBytes);
@@ -310,6 +287,7 @@ export async function generateClonedActorPreviewAudio(
     durationSec,
     sampleRate: res.sampleRate,
     mimeType: res.mimeType,
+    model: res.model,
   };
 }
 
@@ -317,14 +295,15 @@ export async function generateClonedActorPreviewAudio(
  * Fungsi uji khusus untuk panel "Mode uji" di tab Hasil.
  */
 export async function generateDiagnosticTestAudio(params: {
-  directorBlock: string;
+  style?: string;
   transcript: string;
-  voiceName: string;
+  voice: string;
 }): Promise<{
   audioUrl: string;
   mimeType: string;
   sampleRate: number;
   durationSec: number;
+  model: string;
 }> {
   const res = await callServerTts(params);
   const audioUrl = createWavBlobUrl(res.wavBytes);
@@ -334,5 +313,6 @@ export async function generateDiagnosticTestAudio(params: {
     mimeType: res.mimeType,
     sampleRate: res.sampleRate,
     durationSec,
+    model: res.model,
   };
 }

@@ -40,7 +40,7 @@ export interface ActorTraits {
   emotionRange: number;
 }
 
-export type ActorVoiceSource = "gemini" | "cloned-gemini" | "external-clone";
+export type ActorVoiceSource = "gemini" | "replicated-gemini" | "designed-gemini";
 
 export interface ActorProfile {
   id: string;
@@ -56,14 +56,14 @@ export interface ActorProfile {
   clonedVoiceId?: string;
   cloneProvider?: string;
   cloneSampleSummary?: string;
+  gender?: "male" | "female" | "neutral";
 }
 
 export interface ScenePreset {
   id: string;
   title: string;
   subtitleId: string;
-  scenePrompt: string;
-  directorNotes: string;
+  styleEn: string;
 }
 
 export interface VocalizationTagDef {
@@ -80,8 +80,7 @@ export interface DialogueLine {
   speakerName: string;
   rawText: string;
   sceneId: string;
-  customSceneText: string;
-  customDirectorNotes: string;
+  customStyleText: string;
   emotion: EmotionId;
   emotionIntensity: number; // 0 to 100
   /** Jeda (<0) atau Tumpang tindih (>0) terhadap baris sebelumnya dalam ms (-1500..+1500) */
@@ -95,6 +94,7 @@ export interface DialogueLine {
   chunksUsed?: number;
   mimeType?: string;
   sampleRate?: number;
+  ttsModel?: string;
 }
 
 export interface MixedTimelineItem {
@@ -114,7 +114,7 @@ export interface MixedResult {
   timeline: MixedTimelineItem[];
 }
 
-export type VoiceCloneMode = "gemini-profile-match" | "external-neural-clone";
+export type VoiceCloneMode = "gemini-replicated" | "gemini-profile-match";
 
 export interface VoiceCloneProviderStatus {
   supported: boolean;
@@ -140,3 +140,11 @@ export interface VoiceCloneResult {
   createdAt: string;
 }
 
+export interface VoiceLibraryItem {
+  id: string;
+  displayName: string;
+  description?: string;
+  gender?: string;
+  accent?: string;
+  languageCode?: string;
+}

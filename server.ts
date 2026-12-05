@@ -1,6 +1,6 @@
 import "dotenv/config";
 import express from "express";
-import type { Request, Response } from "express";
+import type { NextFunction, Request, Response } from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
@@ -19,17 +19,23 @@ const VOICE_ANALYSIS_FALLBACK_MODELS = [
   "gemini-4-hydrogen",
   "gemini-3.1-flash-lite",
 ];
-const TTS_LANGUAGE_CODE = "id-ID";
 const MAX_SCRIPT_BYTES = 4000;
-const MAX_TOTAL_BYTES = 8000;
-const MAX_SAMPLE_BASE64_CHARS = 6_500_000; // ~4.5 MB audio mentah
+const MAX_STYLE_CHARS = 200;
+const MAX_DESIGN_DESCRIPTION_CHARS = 500;
+const MAX_SAMPLE_BASE64_CHARS = 6_500_000; // ~4.5 MB audio mentah untuk pencocok lama
+const MAX_REPLICATE_DECODED_BYTES = 3 * 1024 * 1024; // 3 MB per berkas WAV
 const MAX_RETRY_429 = 2;
 const RATE_LIMIT_MAX_PER_MIN = 40;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 
+const VOICE_ID_REGEX = /^[A-Za-z0-9_\-.:+=\/]{3,8000}$/;
+const DELETE_VOICE_ID_REGEX = /^(?:voices\/)?[A-Za-z0-9_\-.]{3,256}$/;
+const BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
+
 const ALLOWED_VOICE_SET = new Set<string>(GEMINI_VOICES);
 const ALLOWED_AGE_SET = new Set<string>(AGE_OPTIONS.map((o) => o.value));
 const ALLOWED_ACCENT_SET = new Set<string>(ACCENT_OPTIONS.map((o) => o.value));
+const ALLOWED_GENDER_SET = new Set<string>(["male", "female", "neutral"]);
 const ipRequestLog = new Map<string, number[]>();
 
 const __filename = fileURLToPath(import.meta.url);
@@ -50,18 +56,6 @@ function getAiClient(apiVersion?: string): GoogleGenAI {
     },
   });
 }
-
-function getOpenRouterApiKey(): string | null {
-  if (process.env.OPENROUTER_API_KEY) return process.env.OPENROUTER_API_KEY;
-  if (process.env.OPENROUTER_KEY) return process.env.OPENROUTER_KEY;
-  if (process.env.OPENROUTER) return process.env.OPENROUTER;
-  if (process.env.prc) return process.env.prc;
-  for (const [k, v] of Object.entries(process.env)) {
-    if (k.toLowerCase().includes("openrouter") && v) return v;
-  }
-  return null;
-}
-
 
 function utf8ByteLength(text: string): number {
   return Buffer.byteLength(text, "utf8");
@@ -90,7 +84,6 @@ function checkRateLimit(ip: string): { limited: boolean; retryAfterSec: number }
   }
   timestamps.push(now);
   ipRequestLog.set(ip, timestamps);
-  // Bersihkan entri lama secara berkala agar memori tidak membengkak
   if (ipRequestLog.size > 500) {
     for (const [key, list] of ipRequestLog.entries()) {
       if (list.every((ts) => ts <= windowStart)) {
@@ -99,6 +92,16 @@ function checkRateLimit(ip: string): { limited: boolean; retryAfterSec: number }
     }
   }
   return { limited: false, retryAfterSec: 0 };
+}
+
+function sendRateLimitResponse(res: Response, retryAfterSec: number): void {
+  res.set("Retry-After", String(retryAfterSec));
+  res.status(429).json({
+    code: "RATE_LIMIT",
+    retryAfterSec,
+    error:
+      "Terlalu banyak permintaan dari alamat Anda (maksimal 40 permintaan per menit). Tunggu sebentar lalu coba lagi.",
+  });
 }
 
 function extractHttpStatus(err: unknown): number | undefined {
@@ -128,7 +131,7 @@ function safeApiHttpStatus(status?: number): number {
 
 function formatIndonesianError(
   err: unknown,
-  context: "tts" | "analysis" = "tts"
+  context: "tts" | "analysis" | "replicate" | "design" | "voices" = "tts"
 ): {
   status: number;
   message: string;
@@ -143,6 +146,81 @@ function formatIndonesianError(
   }
 
   const status = extractHttpStatus(err);
+  const rawMessage = err instanceof Error ? err.message : "";
+  const isPermissionMessage =
+    status === 403 ||
+    rawMessage.toUpperCase().includes("PERMISSION_DENIED");
+
+  if (context === "replicate") {
+    if (isPermissionMessage) {
+      return {
+        status: 401,
+        message: "Fitur ini butuh akun Gemini API berbayar (Tier 1 atau lebih)",
+      };
+    }
+    if (status === 400) {
+      return {
+        status: 400,
+        message:
+          "Verifikasi suara gagal. Pastikan pembicara sama, frasa izin persis, rekaman bersih, dan direkam di mikrofon yang sama",
+      };
+    }
+    if (status === 429) {
+      return {
+        status: 429,
+        code: "QUOTA",
+        message:
+          "Batas kuota replikasi suara tercapai (429). Tunggu beberapa saat lalu coba lagi.",
+      };
+    }
+    console.error("[Voice Replicate Error]", err);
+    return {
+      status: safeApiHttpStatus(status),
+      message:
+        "Terjadi gangguan saat membuat model replikasi suara di akun Gemini. Silakan coba lagi sebentar lagi.",
+    };
+  }
+
+  if (context === "design" || context === "voices") {
+    if (isPermissionMessage) {
+      return {
+        status: 401,
+        message: "Fitur ini butuh akun Gemini API berbayar (Tier 1 atau lebih)",
+      };
+    }
+    if (status === 429) {
+      return {
+        status: 429,
+        code: "QUOTA",
+        message:
+          "Batas kuota permintaan suara di akun Gemini tercapai (429). Tunggu beberapa saat lalu coba lagi.",
+      };
+    }
+    if (status === 404) {
+      return {
+        status: 404,
+        message: "Model suara tidak ditemukan di akun Google.",
+      };
+    }
+    if (status === 400) {
+      return {
+        status: 400,
+        message:
+          context === "design"
+            ? "Deskripsi suara tidak dapat diproses. Periksa panjang dan isi deskripsi bahasa Inggris."
+            : "Permintaan daftar atau hapus suara tidak valid.",
+      };
+    }
+    console.error(`[Voices API Error:${context}]`, err);
+    return {
+      status: safeApiHttpStatus(status),
+      message:
+        context === "design"
+          ? "Gagal membuat suara baru dari deskripsi pada layanan Gemini. Silakan coba lagi."
+          : "Gagal mengakses perpustakaan suara Gemini. Silakan coba lagi.",
+    };
+  }
+
   const activeModel = context === "analysis" ? VOICE_ANALYSIS_MODEL : TTS_MODEL;
 
   if (status === 429) {
@@ -181,7 +259,7 @@ function formatIndonesianError(
       message:
         context === "analysis"
           ? "Sampel audio atau data karakter tidak dapat diproses model analisis. Pastikan format audio valid (WAV/MP3/WEBM/OGG/M4A) dan tidak rusak."
-          : "Permintaan tidak valid untuk model TTS. Periksa teks naskah atau pilihan suara.",
+          : "Permintaan tidak valid untuk model TTS. Periksa teks naskah, gaya, atau pilihan suara.",
     };
   }
 
@@ -199,12 +277,9 @@ function formatIndonesianError(
 }
 
 interface TtsRequestBody {
-  directorBlock?: string;
   transcript?: string;
-  voiceName?: string;
-  voiceSource?: string;
-  clonedVoiceId?: string;
-  openRouterModel?: string;
+  style?: string;
+  voice?: string;
 }
 
 interface VoiceCloneAnalyzeBody {
@@ -213,6 +288,19 @@ interface VoiceCloneAnalyzeBody {
   mimeType?: string;
   consentConfirmed?: boolean;
   extraNotes?: string;
+}
+
+interface VoiceReplicateBody {
+  displayName?: string;
+  sourceAudioBase64?: string;
+  consentAudioBase64?: string;
+}
+
+interface VoiceDesignBody {
+  displayName?: string;
+  description?: string;
+  gender?: string;
+  languageCode?: string;
 }
 
 function normalizeAudioMimeType(rawMime?: string): string | null {
@@ -252,9 +340,38 @@ function clampTraitValue(val: unknown, fallback = 50): number {
   return Math.max(0, Math.min(100, Math.round(val)));
 }
 
+function isValidVoiceIdentifier(voice: string): boolean {
+  return ALLOWED_VOICE_SET.has(voice) || VOICE_ID_REGEX.test(voice);
+}
+
+function validateBase64WavPayload(
+  raw: unknown,
+  label: string
+): { ok: true; data: string } | { ok: false; error: string } {
+  if (typeof raw !== "string") {
+    return { ok: false, error: `${label} wajib disertakan dalam format WAV base64.` };
+  }
+  const cleaned = raw.replace(/\s+/g, "");
+  if (!cleaned || !BASE64_REGEX.test(cleaned)) {
+    return { ok: false, error: `${label} tidak berupa base64 yang valid.` };
+  }
+  const decoded = Buffer.from(cleaned, "base64");
+  if (decoded.byteLength === 0) {
+    return { ok: false, error: `${label} kosong.` };
+  }
+  if (decoded.byteLength > MAX_REPLICATE_DECODED_BYTES) {
+    return {
+      ok: false,
+      error: `${label} melebihi batas 3 MB per berkas.`,
+    };
+  }
+  return { ok: true, data: cleaned };
+}
+
 async function generateTtsWithRetry(
-  finalPrompt: string,
-  voiceName: string
+  transcript: string,
+  style: string,
+  voice: string
 ): Promise<{
   audioBase64: string;
   mimeType: string;
@@ -264,6 +381,10 @@ async function generateTtsWithRetry(
   const ai = getAiClient("v1beta");
   let lastError: unknown;
 
+  const part = style
+    ? { text: transcript, speechMetadata: { style } }
+    : { text: transcript };
+
   for (const model of TTS_FALLBACK_MODELS) {
     for (let attempt = 0; attempt <= MAX_RETRY_429; attempt++) {
       try {
@@ -272,27 +393,25 @@ async function generateTtsWithRetry(
           contents: [
             {
               role: "user",
-              parts: [{ text: finalPrompt }],
+              parts: [part],
             },
           ],
           config: {
             responseModalities: ["AUDIO"],
             speechConfig: {
               voiceConfig: {
-                prebuiltVoiceConfig: {
-                  voiceName,
-                },
+                voice,
               },
             },
           },
         });
 
         const parts = response.candidates?.[0]?.content?.parts ?? [];
-        for (const part of parts) {
-          if (part.inlineData?.data) {
+        for (const candidatePart of parts) {
+          if (candidatePart.inlineData?.data) {
             return {
-              audioBase64: part.inlineData.data,
-              mimeType: part.inlineData.mimeType || "audio/wav",
+              audioBase64: candidatePart.inlineData.data,
+              mimeType: candidatePart.inlineData.mimeType || "audio/wav",
               retriesUsed: attempt,
               model,
             };
@@ -331,83 +450,13 @@ async function startServer() {
 
   const ttsJsonParser = express.json({ limit: "64kb" });
   const analysisJsonParser = express.json({ limit: "8mb" });
-
-  app.get("/api/openrouter/status", (_req: Request, res: Response) => {
-    const apiKey = getOpenRouterApiKey();
-    res.json({
-      ok: true,
-      hasKey: Boolean(apiKey),
-      maskedKey: apiKey ? `${apiKey.slice(0, 6)}...${apiKey.slice(-4)}` : null,
-    });
-  });
-
-  app.get("/api/openrouter/models", (_req: Request, res: Response) => {
-    res.json({
-      models: [
-        { id: "heygen/heygen-voice-1-turbo:free", name: "HeyGen Voice 1 Turbo (Free TTS)", category: "Text-to-Speech" },
-        { id: "openai/gpt-4o-mini", name: "GPT-4o Mini (OpenAI)", category: "Fast & Smart" },
-        { id: "openai/gpt-4o", name: "GPT-4o (OpenAI)", category: "Advanced Multimodal" },
-        { id: "anthropic/claude-3.5-sonnet", name: "Claude 3.5 Sonnet (Anthropic)", category: "Creative Writing & Direction" },
-        { id: "deepseek/deepseek-chat", name: "DeepSeek V3 (DeepSeek)", category: "Efficient & Fast" },
-        { id: "google/gemini-2.5-flash", name: "Gemini 2.5 Flash (Google via OR)", category: "Fast Audio & Text" },
-        { id: "meta-llama/llama-3.1-70b-instruct", name: "Llama 3.1 70B (Meta)", category: "Open Weights" },
-      ],
-    });
-  });
-
-  app.post("/api/openrouter/chat", ttsJsonParser, async (req: Request, res: Response) => {
-    const apiKey = getOpenRouterApiKey();
-    if (!apiKey) {
-      res.status(400).json({ error: "Kunci API OpenRouter belum diatur di Secrets." });
-      return;
-    }
-
-    try {
-      const { model = "openai/gpt-4o-mini", messages, prompt } = req.body as {
-        model?: string;
-        messages?: Array<{ role: string; content: string }>;
-        prompt?: string;
-      };
-
-      const finalMessages = messages || [
-        { role: "user", content: prompt || "Halo" },
-      ];
-
-      const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-          "HTTP-Referer": "https://aistudio.google.com",
-          "X-Title": "Ruang Sutradara Suara",
-        },
-        body: JSON.stringify({
-          model,
-          messages: finalMessages,
-        }),
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        res.status(response.status).json({
-          error: data.error?.message || "Gagal memanggil API OpenRouter.",
-        });
-        return;
-      }
-
-      res.json(data);
-    } catch (err) {
-      console.error("[OpenRouter Error]", err);
-      res.status(500).json({ error: "Terjadi kesalahan saat menghubungi OpenRouter." });
-    }
-  });
+  const voicesJsonParser = express.json({ limit: "12mb" });
 
   app.get("/api/health", (_req: Request, res: Response) => {
     res.json({
       ok: true,
       model: TTS_MODEL,
       analysisModel: VOICE_ANALYSIS_MODEL,
-      languageCode: TTS_LANGUAGE_CODE,
       hasApiKey: Boolean(process.env.GEMINI_API_KEY),
     });
   });
@@ -419,13 +468,7 @@ async function startServer() {
       const clientIp = getClientIp(req);
       const rateLimit = checkRateLimit(clientIp);
       if (rateLimit.limited) {
-        res.set("Retry-After", String(rateLimit.retryAfterSec));
-        res.status(429).json({
-          code: "RATE_LIMIT",
-          retryAfterSec: rateLimit.retryAfterSec,
-          error:
-            "Terlalu banyak permintaan dari alamat Anda (maksimal 40 permintaan per menit). Tunggu sebentar lalu coba lagi.",
-        });
+        sendRateLimitResponse(res, rateLimit.retryAfterSec);
         return;
       }
 
@@ -477,7 +520,7 @@ async function startServer() {
           return;
         }
 
-        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(sampleBase64)) {
+        if (!BASE64_REGEX.test(sampleBase64)) {
           res.status(400).json({
             error: "Data audio sampel tidak valid.",
           });
@@ -500,134 +543,402 @@ async function startServer() {
           "Tuliskan personalNotes (1 kalimat singkat arahan akting suara) dan analysisSummary (2 kalimat santai Bahasa Indonesia menjelaskan hasil pembacaan suara sampel).",
         ].join("\n");
 
-      let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
-      let usedModel = VOICE_ANALYSIS_MODEL;
-      let lastAnalyzeErr: unknown;
+        let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+        let usedModel = VOICE_ANALYSIS_MODEL;
+        let lastAnalyzeErr: unknown;
 
-      for (const model of VOICE_ANALYSIS_FALLBACK_MODELS) {
-        for (let attempt = 0; attempt <= 1; attempt++) {
-          try {
-            usedModel = model;
-            response = await ai.models.generateContent({
-              model,
-              contents: {
-                parts: [
-                  {
-                    inlineData: {
-                      mimeType: normalizedMime,
-                      data: sampleBase64,
+        for (const model of VOICE_ANALYSIS_FALLBACK_MODELS) {
+          for (let attempt = 0; attempt <= 1; attempt++) {
+            try {
+              usedModel = model;
+              response = await ai.models.generateContent({
+                model,
+                contents: {
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: normalizedMime,
+                        data: sampleBase64,
+                      },
                     },
-                  },
-                  { text: prompt },
-                ],
-              },
-              config: {
-                ...(model === "gemini-4-hydrogen"
-                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                  : {}),
-                responseMimeType: "application/json",
-                responseSchema: {
-                  type: Type.OBJECT,
-                  properties: {
-                    matchedBaseVoice: { type: Type.STRING },
-                    age: { type: Type.STRING },
-                    accent: { type: Type.STRING },
-                    weight: { type: Type.INTEGER },
-                    rasp: { type: Type.INTEGER },
-                    pace: { type: Type.INTEGER },
-                    emotionRange: { type: Type.INTEGER },
-                    personalNotes: { type: Type.STRING },
-                    analysisSummary: { type: Type.STRING },
-                  },
-                  required: [
-                    "matchedBaseVoice",
-                    "age",
-                    "accent",
-                    "weight",
-                    "rasp",
-                    "pace",
-                    "emotionRange",
-                    "personalNotes",
-                    "analysisSummary",
+                    { text: prompt },
                   ],
                 },
-              },
-            });
-            lastAnalyzeErr = undefined;
-            break;
-          } catch (err) {
-            lastAnalyzeErr = err;
-            const st = extractHttpStatus(err);
-            console.error(`[Voice Analysis Attempt Error] model=${model} attempt=${attempt}`, err);
-            if ((st === 503 || st === 429 || st === 500) && attempt < 1) {
-              await sleep(1000);
-              continue;
+                config: {
+                  ...(model === "gemini-4-hydrogen"
+                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                    : {}),
+                  responseMimeType: "application/json",
+                  responseSchema: {
+                    type: Type.OBJECT,
+                    properties: {
+                      matchedBaseVoice: { type: Type.STRING },
+                      age: { type: Type.STRING },
+                      accent: { type: Type.STRING },
+                      weight: { type: Type.INTEGER },
+                      rasp: { type: Type.INTEGER },
+                      pace: { type: Type.INTEGER },
+                      emotionRange: { type: Type.INTEGER },
+                      personalNotes: { type: Type.STRING },
+                      analysisSummary: { type: Type.STRING },
+                    },
+                    required: [
+                      "matchedBaseVoice",
+                      "age",
+                      "accent",
+                      "weight",
+                      "rasp",
+                      "pace",
+                      "emotionRange",
+                      "personalNotes",
+                      "analysisSummary",
+                    ],
+                  },
+                },
+              });
+              lastAnalyzeErr = undefined;
+              break;
+            } catch (err) {
+              lastAnalyzeErr = err;
+              const st = extractHttpStatus(err);
+              console.error(`[Voice Analysis Attempt Error] model=${model} attempt=${attempt}`, err);
+              if ((st === 503 || st === 429 || st === 500) && attempt < 1) {
+                await sleep(1000);
+                continue;
+              }
+              break;
             }
-            break;
           }
+          if (response && !lastAnalyzeErr) break;
         }
-        if (response && !lastAnalyzeErr) break;
-      }
 
-      if (!response || lastAnalyzeErr) {
-        throw lastAnalyzeErr || new Error("ANALYSIS_FAILED");
-      }
+        if (!response || lastAnalyzeErr) {
+          throw lastAnalyzeErr || new Error("ANALYSIS_FAILED");
+        }
 
-      const rawJson = (response.text ?? "{}").trim();
-      let parsed: Record<string, unknown> = {};
-      try {
-        parsed = JSON.parse(rawJson) as Record<string, unknown>;
-      } catch {
-        throw new Error("INVALID_ANALYSIS_JSON");
-      }
+        const rawJson = (response.text ?? "{}").trim();
+        let parsed: Record<string, unknown> = {};
+        try {
+          parsed = JSON.parse(rawJson) as Record<string, unknown>;
+        } catch {
+          throw new Error("INVALID_ANALYSIS_JSON");
+        }
 
-      const rawVoice =
-        typeof parsed.matchedBaseVoice === "string"
-          ? parsed.matchedBaseVoice.trim()
-          : "";
-      const matchedBaseVoice = ALLOWED_VOICE_SET.has(rawVoice)
-        ? rawVoice
-        : "Kore";
+        const rawVoice =
+          typeof parsed.matchedBaseVoice === "string"
+            ? parsed.matchedBaseVoice.trim()
+            : "";
+        const matchedBaseVoice = ALLOWED_VOICE_SET.has(rawVoice)
+          ? rawVoice
+          : "Kore";
 
-      const rawAge =
-        typeof parsed.age === "string" ? parsed.age.trim() : "dewasa";
-      const age = ALLOWED_AGE_SET.has(rawAge) ? rawAge : "dewasa";
+        const rawAge =
+          typeof parsed.age === "string" ? parsed.age.trim() : "dewasa";
+        const age = ALLOWED_AGE_SET.has(rawAge) ? rawAge : "dewasa";
 
-      const rawAccent =
-        typeof parsed.accent === "string"
-          ? parsed.accent.trim()
+        const rawAccent =
+          typeof parsed.accent === "string"
+            ? parsed.accent.trim()
+            : "Indonesia baku";
+        const accent = ALLOWED_ACCENT_SET.has(rawAccent)
+          ? rawAccent
           : "Indonesia baku";
-      const accent = ALLOWED_ACCENT_SET.has(rawAccent)
-        ? rawAccent
-        : "Indonesia baku";
 
-      const personalNotes =
-        typeof parsed.personalNotes === "string" && parsed.personalNotes.trim()
-          ? parsed.personalNotes.trim()
-          : `Racikan karakter ${actorName} berbasis suara ${matchedBaseVoice}.`;
+        const personalNotes =
+          typeof parsed.personalNotes === "string" && parsed.personalNotes.trim()
+            ? parsed.personalNotes.trim()
+            : `Racikan karakter ${actorName} berbasis suara ${matchedBaseVoice}.`;
 
-      const analysisSummary =
-        typeof parsed.analysisSummary === "string" &&
-        parsed.analysisSummary.trim()
-          ? parsed.analysisSummary.trim()
-          : `Sampel suara dicocokkan ke suara dasar ${matchedBaseVoice} dengan karakter ${age} dan gaya ${accent}.`;
+        const analysisSummary =
+          typeof parsed.analysisSummary === "string" &&
+          parsed.analysisSummary.trim()
+            ? parsed.analysisSummary.trim()
+            : `Sampel suara dicocokkan ke suara dasar ${matchedBaseVoice} dengan karakter ${age} dan gaya ${accent}.`;
+
+        res.json({
+          matchedBaseVoice,
+          age,
+          accent,
+          traits: {
+            weight: clampTraitValue(parsed.weight, 50),
+            rasp: clampTraitValue(parsed.rasp, 55),
+            pace: clampTraitValue(parsed.pace, 50),
+            emotionRange: clampTraitValue(parsed.emotionRange, 55),
+          },
+          personalNotes,
+          analysisSummary,
+          model: usedModel,
+        });
+      } catch (err) {
+        const formatted = formatIndonesianError(err, "analysis");
+        res.status(formatted.status).json({
+          error: formatted.message,
+          ...(formatted.code ? { code: formatted.code } : {}),
+        });
+      }
+    }
+  );
+
+  app.post(
+    "/api/voices/replicate",
+    voicesJsonParser,
+    async (req: Request, res: Response) => {
+      const clientIp = getClientIp(req);
+      const rateLimit = checkRateLimit(clientIp);
+      if (rateLimit.limited) {
+        sendRateLimitResponse(res, rateLimit.retryAfterSec);
+        return;
+      }
+
+      try {
+        const body = req.body as Partial<VoiceReplicateBody>;
+        const displayName =
+          typeof body.displayName === "string"
+            ? sanitizeInlineText(body.displayName, 100)
+            : "";
+
+        if (!displayName) {
+          res.status(400).json({
+            error: "Nama karakter tidak boleh kosong.",
+          });
+          return;
+        }
+
+        const sourceCheck = validateBase64WavPayload(
+          body.sourceAudioBase64,
+          "Audio referensi"
+        );
+        if (!sourceCheck.ok) {
+          res.status(400).json({ error: sourceCheck.error });
+          return;
+        }
+
+        const consentCheck = validateBase64WavPayload(
+          body.consentAudioBase64,
+          "Audio frasa izin"
+        );
+        if (!consentCheck.ok) {
+          res.status(400).json({ error: consentCheck.error });
+          return;
+        }
+
+        const ai = getAiClient("v1beta");
+        const created = await ai.voices.create({
+          api_version: "v1beta",
+          store: true,
+          voice: {
+            model: TTS_MODEL,
+            type: "replicated",
+            display_name: displayName,
+            replicated: {
+              source_audio: {
+                mime_type: "audio/wav",
+                data: sourceCheck.data,
+              },
+              consent_audio: {
+                mime_type: "audio/wav",
+                data: consentCheck.data,
+              },
+            },
+          },
+        });
+
+        const voiceId = created.id || created.key;
+        if (!voiceId) {
+          throw new Error("EMPTY_REPLICATED_VOICE_ID");
+        }
+
+        res.json({
+          voiceId,
+          displayName: created.display_name || displayName,
+          model: created.model || TTS_MODEL,
+        });
+      } catch (err) {
+        const formatted = formatIndonesianError(err, "replicate");
+        res.status(formatted.status).json({
+          error: formatted.message,
+          ...(formatted.code ? { code: formatted.code } : {}),
+        });
+      }
+    }
+  );
+
+  app.post(
+    "/api/voices/design",
+    voicesJsonParser,
+    async (req: Request, res: Response) => {
+      const clientIp = getClientIp(req);
+      const rateLimit = checkRateLimit(clientIp);
+      if (rateLimit.limited) {
+        sendRateLimitResponse(res, rateLimit.retryAfterSec);
+        return;
+      }
+
+      try {
+        const body = req.body as Partial<VoiceDesignBody>;
+        const displayName =
+          typeof body.displayName === "string"
+            ? sanitizeInlineText(body.displayName, 100)
+            : "";
+        const description =
+          typeof body.description === "string"
+            ? sanitizeInlineText(body.description, MAX_DESIGN_DESCRIPTION_CHARS + 50)
+            : "";
+        const rawGender =
+          typeof body.gender === "string" ? body.gender.trim().toLowerCase() : "";
+        const gender = ALLOWED_GENDER_SET.has(rawGender) ? rawGender : undefined;
+        const rawLang =
+          typeof body.languageCode === "string"
+            ? body.languageCode.trim()
+            : "id-ID";
+        const languageCode = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(rawLang)
+          ? rawLang
+          : "id-ID";
+
+        if (!displayName) {
+          res.status(400).json({ error: "Nama aktor tidak boleh kosong." });
+          return;
+        }
+        if (!description) {
+          res.status(400).json({
+            error: "Deskripsi suara tidak boleh kosong.",
+          });
+          return;
+        }
+        if (description.length > MAX_DESIGN_DESCRIPTION_CHARS) {
+          res.status(400).json({
+            error: `Deskripsi suara maksimal ${MAX_DESIGN_DESCRIPTION_CHARS} karakter.`,
+          });
+          return;
+        }
+
+        const ai = getAiClient("v1beta");
+        const created = await ai.voices.create({
+          api_version: "v1beta",
+          store: true,
+          voice: {
+            model: TTS_MODEL,
+            type: "prompted",
+            display_name: displayName,
+            ...(gender ? { gender } : {}),
+            language_code: languageCode,
+            prompted: {
+              input: description,
+            },
+          },
+        });
+
+        const voiceId = created.id || created.key;
+        if (!voiceId) {
+          throw new Error("EMPTY_DESIGNED_VOICE_ID");
+        }
+
+        res.json({
+          voiceId,
+          displayName: created.display_name || displayName,
+          sampleAudio: created.sample_audio?.data ?? null,
+          sampleMimeType: created.sample_audio?.mime_type ?? "audio/wav",
+        });
+      } catch (err) {
+        const formatted = formatIndonesianError(err, "design");
+        res.status(formatted.status).json({
+          error: formatted.message,
+          ...(formatted.code ? { code: formatted.code } : {}),
+        });
+      }
+    }
+  );
+
+  app.get("/api/voices/custom-count", async (_req: Request, res: Response) => {
+    try {
+      const ai = getAiClient("v1beta");
+      let count = 0;
+      let pageToken: string | undefined;
+      for (let page = 0; page < 5; page++) {
+        const listRes = await ai.voices.list({
+          api_version: "v1beta",
+          type: ["prompted", "replicated"],
+          page_size: 200,
+          ...(pageToken ? { page_token: pageToken } : {}),
+        });
+        count += listRes.voices?.length ?? 0;
+        if (!listRes.next_page_token) break;
+        pageToken = listRes.next_page_token;
+      }
+      res.json({ count });
+    } catch (err) {
+      const formatted = formatIndonesianError(err, "voices");
+      res.status(formatted.status).json({
+        error: formatted.message,
+        ...(formatted.code ? { code: formatted.code } : {}),
+      });
+    }
+  });
+
+  app.get("/api/voices/library", async (req: Request, res: Response) => {
+    try {
+      const search =
+        typeof req.query.search === "string"
+          ? sanitizeInlineText(req.query.search, 120)
+          : "";
+      const rawGender =
+        typeof req.query.gender === "string"
+          ? req.query.gender.trim().toLowerCase()
+          : "";
+      const gender = ALLOWED_GENDER_SET.has(rawGender) ? rawGender : "";
+      const pageToken =
+        typeof req.query.page_token === "string"
+          ? req.query.page_token.trim().slice(0, 512)
+          : "";
+
+      const ai = getAiClient("v1beta");
+      const listRes = await ai.voices.list({
+        api_version: "v1beta",
+        language_code: ["id-ID"],
+        type: ["prebuilt"],
+        page_size: 50,
+        ...(search ? { search } : {}),
+        ...(gender ? { gender: [gender] } : {}),
+        ...(pageToken ? { page_token: pageToken } : {}),
+      });
+
+      const voices = (listRes.voices ?? [])
+        .map((v) => ({
+          id: v.id || v.key || v.display_name || "",
+          displayName: v.display_name || v.id || "Suara",
+          description: v.description || undefined,
+          gender: v.gender || undefined,
+          accent: v.accent || undefined,
+          languageCode: v.language_code || undefined,
+        }))
+        .filter((v) => Boolean(v.id));
 
       res.json({
-        matchedBaseVoice,
-        age,
-        accent,
-        traits: {
-          weight: clampTraitValue(parsed.weight, 50),
-          rasp: clampTraitValue(parsed.rasp, 55),
-          pace: clampTraitValue(parsed.pace, 50),
-          emotionRange: clampTraitValue(parsed.emotionRange, 55),
-        },
-        personalNotes,
-        analysisSummary,
-        model: usedModel,
+        voices,
+        nextPageToken: listRes.next_page_token || null,
       });
     } catch (err) {
-      const formatted = formatIndonesianError(err, "analysis");
+      const formatted = formatIndonesianError(err, "voices");
+      res.status(formatted.status).json({
+        error: formatted.message,
+        ...(formatted.code ? { code: formatted.code } : {}),
+      });
+    }
+  });
+
+  app.delete("/api/voices/:id", async (req: Request, res: Response) => {
+    try {
+      const rawId = typeof req.params.id === "string" ? req.params.id.trim() : "";
+      if (!rawId || !DELETE_VOICE_ID_REGEX.test(rawId)) {
+        res.status(400).json({ error: "Format ID suara tidak valid." });
+        return;
+      }
+      const cleanId = rawId.replace(/^voices\//, "");
+      const ai = getAiClient("v1beta");
+      await ai.voices.delete(cleanId, { api_version: "v1beta" });
+      res.json({ ok: true, deletedId: cleanId });
+    } catch (err) {
+      const formatted = formatIndonesianError(err, "voices");
       res.status(formatted.status).json({
         error: formatted.message,
         ...(formatted.code ? { code: formatted.code } : {}),
@@ -639,51 +950,16 @@ async function startServer() {
     const clientIp = getClientIp(req);
     const rateLimit = checkRateLimit(clientIp);
     if (rateLimit.limited) {
-      res.set("Retry-After", String(rateLimit.retryAfterSec));
-      res.status(429).json({
-        code: "RATE_LIMIT",
-        retryAfterSec: rateLimit.retryAfterSec,
-        error:
-          "Terlalu banyak permintaan dari alamat Anda (maksimal 40 permintaan per menit). Tunggu sebentar lalu coba lagi.",
-      });
+      sendRateLimitResponse(res, rateLimit.retryAfterSec);
       return;
     }
 
     try {
       const body = req.body as Partial<TtsRequestBody>;
-      const directorBlock =
-        typeof body.directorBlock === "string"
-          ? body.directorBlock.trim()
-          : "";
       const transcript =
         typeof body.transcript === "string" ? body.transcript.trim() : "";
-      const voiceName =
-        typeof body.voiceName === "string" ? body.voiceName.trim() : "";
-      const voiceSource =
-        typeof body.voiceSource === "string" ? body.voiceSource.trim() : "";
-      const openRouterModel =
-        typeof body.openRouterModel === "string" ? body.openRouterModel.trim() : "";
-
-      if (
-        voiceSource &&
-        voiceSource !== "gemini" &&
-        voiceSource !== "cloned-gemini" &&
-        voiceSource !== "external-clone" &&
-        voiceSource !== "openrouter"
-      ) {
-        res.status(400).json({
-          error: "Sumber suara tidak dikenali.",
-        });
-        return;
-      }
-
-      if (voiceSource === "external-clone") {
-        res.status(501).json({
-          error:
-            "Penyedia kloning suara eksternal belum disambungkan ke server. Gunakan profil suara Gemini terlebih dahulu.",
-        });
-        return;
-      }
+      const rawStyle = body.style;
+      const voice = typeof body.voice === "string" ? body.voice.trim() : "";
 
       if (!transcript) {
         res.status(400).json({
@@ -692,10 +968,6 @@ async function startServer() {
         return;
       }
 
-      const finalPrompt = directorBlock
-        ? `${directorBlock}\n\n#### TRANSCRIPT\n${transcript}`
-        : transcript;
-
       if (utf8ByteLength(transcript) > MAX_SCRIPT_BYTES) {
         res.status(400).json({
           error: `Teks naskah melebihi batas ${MAX_SCRIPT_BYTES} byte per permintaan.`,
@@ -703,75 +975,38 @@ async function startServer() {
         return;
       }
 
-      if (utf8ByteLength(finalPrompt) > MAX_TOTAL_BYTES) {
-        res.status(400).json({
-          error: `Gabungan arahan dan naskah melebihi batas ${MAX_TOTAL_BYTES} byte per permintaan.`,
-        });
-        return;
-      }
-
-      // Jika menggunakan OpenRouter TTS (misal heygen-voice-1-turbo)
-      if (voiceSource === "openrouter" || openRouterModel) {
-        const apiKey = getOpenRouterApiKey();
-        if (!apiKey) {
-          res.status(400).json({ error: "Kunci API OpenRouter belum diatur di Secrets." });
-          return;
-        }
-
-        const speechModel = openRouterModel || "heygen/heygen-voice-1-turbo:free";
-        let speechResponse: globalThis.Response;
-        try {
-          speechResponse = await fetch("https://openrouter.ai/api/v1/audio/speech", {
-            method: "POST",
-            headers: {
-              "Authorization": `Bearer ${apiKey}`,
-              "Content-Type": "application/json",
-              "HTTP-Referer": "https://aistudio.google.com",
-              "X-Title": "Ruang Sutradara Suara",
-            },
-            body: JSON.stringify({
-              model: speechModel,
-              input: finalPrompt,
-              voice: voiceName || "default",
-            }),
-          });
-        } catch (fetchErr) {
-          console.error("[OpenRouter TTS Fetch Error]", fetchErr);
-          res.status(500).json({
-            error: `Model "${speechModel}" pada OpenRouter belum mendukung endpoint audio/speech langsung. Gunakan model OpenRouter untuk penulisan naskah/sutradara, dan gunakan 30 Suara Bawaan Gemini untuk audio.`
+      let style = "";
+      if (rawStyle !== undefined) {
+        if (typeof rawStyle !== "string") {
+          res.status(400).json({
+            error: "Parameter style harus berupa teks.",
           });
           return;
         }
-
-        if (!speechResponse.ok) {
-          const errData = await speechResponse.json().catch(() => ({}));
-          const errMsg = errData.error?.message || `Model "${speechModel}" tidak mendukung endpoint audio/speech (status ${speechResponse.status}). Gunakan 30 Suara Bawaan Gemini berstandar studio untuk hasil audio terbaik.`;
-          res.status(safeApiHttpStatus(speechResponse.status)).json({ error: errMsg });
+        if (/[\r\n]/.test(rawStyle)) {
+          res.status(400).json({
+            error: "Gaya (style) tidak boleh mengandung baris baru.",
+          });
           return;
         }
-
-        const arrayBuffer = await speechResponse.arrayBuffer();
-        const audioBase64 = Buffer.from(arrayBuffer).toString("base64");
-        const contentType = speechResponse.headers.get("content-type") || "audio/mpeg";
-
-        res.json({
-          audioBase64,
-          mimeType: contentType,
-          model: speechModel,
-          retriesUsed: 0,
-        });
-        return;
+        style = rawStyle.trim();
+        if (style.length > MAX_STYLE_CHARS) {
+          res.status(400).json({
+            error: `Gaya (style) maksimal ${MAX_STYLE_CHARS} karakter.`,
+          });
+          return;
+        }
       }
 
-      if (!voiceName || !ALLOWED_VOICE_SET.has(voiceName)) {
+      if (!voice || !isValidVoiceIdentifier(voice)) {
         res.status(400).json({
           error:
-            "Nama suara tidak valid. Pilih salah satu dari 30 suara bawaan Gemini yang tersedia.",
+            "Nama atau ID suara tidak valid. Pilih suara bawaan Gemini, Perpustakaan Suara, atau suara kustom yang valid.",
         });
         return;
       }
 
-      const result = await generateTtsWithRetry(finalPrompt, voiceName);
+      const result = await generateTtsWithRetry(transcript, style, voice);
       res.json({
         audioBase64: result.audioBase64,
         mimeType: result.mimeType,
@@ -785,6 +1020,21 @@ async function startServer() {
         ...(formatted.code ? { code: formatted.code } : {}),
       });
     }
+  });
+
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (
+      err &&
+      typeof err === "object" &&
+      ((err as { status?: number }).status === 413 ||
+        (err as { type?: string }).type === "entity.too.large")
+    ) {
+      res.status(413).json({
+        error: "Berkas terlalu besar.",
+      });
+      return;
+    }
+    next(err);
   });
 
   if (process.env.NODE_ENV !== "production") {

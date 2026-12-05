@@ -5,7 +5,6 @@ import { ScriptEditorTab } from "./components/ScriptEditorTab";
 import { TopBar } from "./components/TopBar";
 import { TutorialTooltip } from "./components/TutorialTooltip";
 import { VoiceCloneTab } from "./components/VoiceCloneTab";
-import { OpenRouterModal } from "./components/OpenRouterModal";
 import {
   ACCENT_OPTIONS,
   AGE_OPTIONS,
@@ -21,6 +20,7 @@ import {
   generateDialogueLineAudio,
   generateVoicePreviewAudio,
 } from "./services/ttsClient";
+import { deleteGoogleVoice } from "./services/voiceCloneModule";
 import type {
   ActorProfile,
   DialogueLine,
@@ -45,6 +45,8 @@ const VALID_AGE_SET = new Set<string>(AGE_OPTIONS.map((o) => o.value));
 const VALID_ACCENT_SET = new Set<string>(ACCENT_OPTIONS.map((o) => o.value));
 const VALID_EMOTION_SET = new Set<string>(EMOTION_OPTIONS.map((o) => o.id));
 
+const VALID_VOICE_ID_REGEX = /^[A-Za-z0-9_\-.:+=\/]{3,8000}$/;
+
 function isValidActorProfile(item: unknown): item is ActorProfile {
   if (!item || typeof item !== "object") return false;
   const a = item as Record<string, unknown>;
@@ -52,21 +54,24 @@ function isValidActorProfile(item: unknown): item is ActorProfile {
   if (
     voiceSource !== undefined &&
     voiceSource !== "gemini" &&
-    voiceSource !== "cloned-gemini" &&
-    voiceSource !== "external-clone"
+    voiceSource !== "replicated-gemini" &&
+    voiceSource !== "designed-gemini"
   ) {
     return false;
   }
 
-  const isExternalClone = voiceSource === "external-clone";
+  const isCustomVoice =
+    voiceSource === "replicated-gemini" || voiceSource === "designed-gemini";
   if (
     typeof a.id !== "string" ||
     !a.id.trim() ||
     typeof a.name !== "string" ||
     !a.name.trim() ||
     typeof a.baseVoice !== "string" ||
-    (!isExternalClone && !VALID_VOICE_SET.has(a.baseVoice)) ||
-    (isExternalClone &&
+    (!isCustomVoice &&
+      !VALID_VOICE_SET.has(a.baseVoice) &&
+      !VALID_VOICE_ID_REGEX.test(a.baseVoice)) ||
+    (isCustomVoice &&
       (typeof a.clonedVoiceId !== "string" || !a.clonedVoiceId.trim())) ||
     typeof a.age !== "string" ||
     !VALID_AGE_SET.has(a.age) ||
@@ -94,7 +99,16 @@ function loadInitialActors(): ActorProfile[] {
     if (raw) {
       const parsed = JSON.parse(raw) as unknown;
       if (Array.isArray(parsed)) {
-        const valid = parsed.filter(isValidActorProfile);
+        const migrated = parsed.map((item) => {
+          if (item && typeof item === "object") {
+            const rec = item as Record<string, unknown>;
+            if (rec.voiceSource === "cloned-gemini") {
+              return { ...rec, voiceSource: "gemini" };
+            }
+          }
+          return item;
+        });
+        const valid = migrated.filter(isValidActorProfile);
         if (valid.length > 0) {
           return valid;
         }
@@ -126,8 +140,7 @@ function createEmptyLine(): DialogueLine {
     speakerName: "Narator",
     rawText: "",
     sceneId: defaultScene.id,
-    customSceneText: defaultScene.scenePrompt,
-    customDirectorNotes: defaultScene.directorNotes,
+    customStyleText: defaultScene.styleEn,
     emotion: "netral",
     emotionIntensity: 50,
     overlapMs: 0,
@@ -161,8 +174,7 @@ function createSampleLines(): DialogueLine[] {
       return {
         ...line,
         sceneId: overlapScene.id,
-        customSceneText: overlapScene.scenePrompt,
-        customDirectorNotes: overlapScene.directorNotes,
+        customStyleText: overlapScene.styleEn,
         emotion: "marah",
         emotionIntensity: 75,
         overlapMs: 450,
@@ -229,14 +241,10 @@ function loadInitialScriptState(): {
                     : "Narator",
                 rawText: typeof item.rawText === "string" ? item.rawText : "",
                 sceneId: scenePreset.id,
-                customSceneText:
-                  typeof item.customSceneText === "string"
-                    ? item.customSceneText
-                    : scenePreset.scenePrompt,
-                customDirectorNotes:
-                  typeof item.customDirectorNotes === "string"
-                    ? item.customDirectorNotes
-                    : scenePreset.directorNotes,
+                customStyleText:
+                  typeof item.customStyleText === "string"
+                    ? item.customStyleText
+                    : scenePreset.styleEn,
                 emotion:
                   typeof item.emotion === "string" &&
                   VALID_EMOTION_SET.has(item.emotion)
@@ -356,21 +364,13 @@ export default function App() {
   });
   const [tutorialStep, setTutorialStep] = useState(0);
 
-  // OpenRouter Model state
-  const [openRouterModel, setOpenRouterModel] = useState<string>(() => {
-    try {
-      return localStorage.getItem("rss_openrouter_model_v1") || "openai/gpt-4o-mini";
-    } catch {
-      return "openai/gpt-4o-mini";
-    }
-  });
-  const [isExprOpenRouterModalOpen, setIsExprOpenRouterModalOpen] = useState(false);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("rss_openrouter_model_v1", openRouterModel);
-    } catch {}
-  }, [openRouterModel]);
+  // Delete Custom Voice Modal state
+  const [pendingDeleteActor, setPendingDeleteActor] = useState<{
+    actor: ActorProfile;
+    deleteFromGoogle: boolean;
+    isDeleting: boolean;
+    error: string | null;
+  } | null>(null);
 
   // Generation & Mixing state
   const [isGeneratingAll, setIsGeneratingAll] = useState(false);
@@ -463,8 +463,7 @@ export default function App() {
           speakerName: l.speakerName,
           rawText: l.rawText,
           sceneId: l.sceneId,
-          customSceneText: l.customSceneText,
-          customDirectorNotes: l.customDirectorNotes,
+          customStyleText: l.customStyleText,
           emotion: l.emotion,
           emotionIntensity: l.emotionIntensity,
           overlapMs: l.overlapMs,
@@ -786,6 +785,7 @@ export default function App() {
       durationSec: undefined,
       cacheKey: undefined,
       chunksUsed: undefined,
+      ttsModel: undefined,
       errorMessage: undefined,
     };
 
@@ -875,10 +875,59 @@ export default function App() {
   };
 
   const handleDeleteActor = (actorId: string) => {
+    if (actors.length <= 1) return;
+    const target = actors.find((a) => a.id === actorId);
+    if (!target) return;
+
+    if (
+      (target.voiceSource === "replicated-gemini" ||
+        target.voiceSource === "designed-gemini") &&
+      target.clonedVoiceId
+    ) {
+      setPendingDeleteActor({
+        actor: target,
+        deleteFromGoogle: true,
+        isDeleting: false,
+        error: null,
+      });
+      return;
+    }
+
     setActors((prev) => {
       if (prev.length <= 1) return prev;
       return prev.filter((a) => a.id !== actorId);
     });
+  };
+
+  const handleConfirmDeleteCustomActor = async () => {
+    if (!pendingDeleteActor || pendingDeleteActor.isDeleting) return;
+    const { actor, deleteFromGoogle } = pendingDeleteActor;
+
+    if (deleteFromGoogle && actor.clonedVoiceId) {
+      setPendingDeleteActor((prev) =>
+        prev ? { ...prev, isDeleting: true, error: null } : prev
+      );
+      try {
+        await deleteGoogleVoice(actor.clonedVoiceId);
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Gagal menghapus model suara dari akun Google.";
+        if (!msg.toLowerCase().includes("tidak ditemukan")) {
+          setPendingDeleteActor((prev) =>
+            prev ? { ...prev, isDeleting: false, error: msg } : prev
+          );
+          return;
+        }
+      }
+    }
+
+    setActors((prev) => {
+      if (prev.length <= 1) return prev;
+      return prev.filter((a) => a.id !== actor.id);
+    });
+    setPendingDeleteActor(null);
   };
 
   const handleRenameActor = (actorId: string, newName: string) => {
@@ -939,7 +988,6 @@ export default function App() {
         const res = await generateDialogueLineAudio(
           line,
           actor,
-          undefined,
           onChunkProgress,
           signal
         );
@@ -961,6 +1009,7 @@ export default function App() {
           chunksUsed: res.chunksUsed,
           sampleRate: res.sampleRate,
           mimeType: res.mimeType,
+          ttsModel: res.model,
         };
         handleUpdateLine(line.id, resultPatch);
         return { outcome: "done", resultPatch };
@@ -1262,8 +1311,6 @@ export default function App() {
         progressText={topBarProgress}
         hasLines={lines.some((l) => l.rawText.trim().length > 0)}
         readyCount={readyCount}
-        openRouterModel={openRouterModel}
-        onOpenOpenRouterModal={() => setIsExprOpenRouterModalOpen(true)}
       />
 
       <main className="mx-auto max-w-[1440px] px-4 md:px-6 pt-5 md:pt-6">
@@ -1372,12 +1419,72 @@ export default function App() {
         )}
       </main>
 
-      <OpenRouterModal
-        isOpen={isExprOpenRouterModalOpen}
-        onClose={() => setIsExprOpenRouterModalOpen(false)}
-        selectedModel={openRouterModel}
-        onSelectModel={setOpenRouterModel}
-      />
+      {pendingDeleteActor && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+          onClick={() => {
+            if (!pendingDeleteActor.isDeleting) {
+              setPendingDeleteActor(null);
+            }
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-white/[0.1] bg-[#191C23] p-5 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div>
+              <h3 className="font-display text-base font-semibold text-[#F3F4F6]">
+                Hapus Aktor &ldquo;{pendingDeleteActor.actor.name}&rdquo;?
+              </h3>
+              <p className="text-xs text-[#9CA3AF] mt-1">
+                Aktor ini terhubung ke model suara kustom di akun Google ({pendingDeleteActor.actor.clonedVoiceId}).
+              </p>
+            </div>
+
+            <label className="flex items-start gap-2.5 text-xs text-[#D1D5DB] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={pendingDeleteActor.deleteFromGoogle}
+                disabled={pendingDeleteActor.isDeleting}
+                onChange={(e) =>
+                  setPendingDeleteActor((prev) =>
+                    prev
+                      ? { ...prev, deleteFromGoogle: e.target.checked, error: null }
+                      : prev
+                  )
+                }
+                className="mt-0.5 h-4 w-4 rounded border-white/20 bg-[#0C0D10] accent-[#E5A93C] shrink-0"
+              />
+              <span>Hapus juga model suaranya dari akun Google</span>
+            </label>
+
+            {pendingDeleteActor.error && (
+              <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                {pendingDeleteActor.error}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={pendingDeleteActor.isDeleting}
+                onClick={() => setPendingDeleteActor(null)}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-white/[0.12] text-xs font-medium text-[#E5E7EB] hover:bg-white/[0.05] disabled:opacity-45"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={pendingDeleteActor.isDeleting}
+                onClick={() => void handleConfirmDeleteCustomActor()}
+                className="min-h-[38px] px-4 py-1.5 rounded-lg bg-red-500 text-white text-xs font-semibold hover:bg-red-600 disabled:opacity-45"
+              >
+                {pendingDeleteActor.isDeleting ? "Menghapus..." : "Hapus Aktor"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

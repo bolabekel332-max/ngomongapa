@@ -12,18 +12,19 @@ import {
   Sliders,
   Trash2,
 } from "lucide-react";
+import { PRIMARY_TTS_MODEL } from "../services/ttsClient";
 import type { ActorProfile, DialogueLine } from "../types/studio";
 import {
   MAX_SCRIPT_BYTES,
-  MAX_TOTAL_BYTES,
   WARNING_SCRIPT_BYTES,
-  WARNING_TOTAL_BYTES,
   buildDirectorPromptParts,
   detectSpeakersInRaw,
   getScenePresetById,
+  getUtf8ByteLength,
   isLineStale,
   normalizeSpeakerKey,
   parseRawScriptToLines,
+  resolveSynthesisVoice,
   serializeLinesToRawScript,
 } from "../utils/promptBuilder";
 import { DirectorInspector } from "./DirectorInspector";
@@ -68,6 +69,12 @@ function formatOverlapLabel(ms: number): string {
   if (ms < 0) return `jeda ${Math.abs(ms)} ms`;
   if (ms === 0) return "tanpa jeda";
   return `tumpang tindih ${ms} ms`;
+}
+
+function formatActorVoiceLabel(actor: ActorProfile): string {
+  if (actor.voiceSource === "replicated-gemini") return "Replikasi";
+  if (actor.voiceSource === "designed-gemini") return "Desain Suara";
+  return actor.baseVoice;
 }
 
 function SpeakerNameInput({
@@ -185,13 +192,14 @@ export function ScriptEditorTab({
     return actors.find((a) => a.id === mappedId) ?? actors[0];
   };
 
-  // Deteksi dua pembicara berbeda yang memakai suara dasar (baseVoice) yang sama
+  // Deteksi dua pembicara berbeda yang memakai suara sintesis yang sama
   const voiceUsageMap = new Map<string, string[]>();
   for (const sp of uniqueSpeakers) {
     const act = getActorForSpeaker(sp.displayName);
-    const list = voiceUsageMap.get(act.baseVoice) ?? [];
+    const voiceKey = resolveSynthesisVoice(act);
+    const list = voiceUsageMap.get(voiceKey) ?? [];
     list.push(sp.displayName);
-    voiceUsageMap.set(act.baseVoice, list);
+    voiceUsageMap.set(voiceKey, list);
   }
   const duplicateVoiceWarnings = Array.from(voiceUsageMap.entries())
     .filter(([, speakers]) => speakers.length > 1)
@@ -429,7 +437,7 @@ export function ScriptEditorTab({
                   >
                     {actors.map((actor) => (
                       <option key={actor.id} value={actor.id}>
-                        {actor.name} ({actor.baseVoice})
+                        {actor.name} ({formatActorVoiceLabel(actor)})
                       </option>
                     ))}
                   </select>
@@ -442,7 +450,7 @@ export function ScriptEditorTab({
             <div className="flex items-start gap-2 text-[11px] text-amber-300">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
               <span>
-                Perhatian: Pembicara berbeda memakai suara dasar yang sama ({duplicateVoiceWarnings.join("; ")}). Ganti aktor salah satu karakter jika ingin suara terdengar berbeda.
+                Perhatian: Pembicara berbeda memakai suara yang sama ({duplicateVoiceWarnings.join("; ")}). Ganti aktor salah satu karakter jika ingin suara terdengar berbeda.
               </span>
             </div>
           )}
@@ -626,274 +634,270 @@ export function ScriptEditorTab({
                 const stale = isLineStale(line, actor);
                 const isLineReady =
                   line.status === "done" && !stale && Boolean(line.audioUrl);
-                const byteStats = buildDirectorPromptParts(line, actor);
-              const nearScriptLimit = byteStats.scriptBytes > WARNING_SCRIPT_BYTES;
-              const overScriptLimit = byteStats.scriptBytes > MAX_SCRIPT_BYTES;
-              const nearTotalLimit = byteStats.totalBytes > WARNING_TOTAL_BYTES;
-              const overTotalLimit = byteStats.totalBytes > MAX_TOTAL_BYTES;
-              const scenePreset = getScenePresetById(line.sceneId);
+                const { translatedScript } = buildDirectorPromptParts(line, actor);
+                const scriptBytes = getUtf8ByteLength(translatedScript);
+                const nearScriptLimit = scriptBytes > WARNING_SCRIPT_BYTES;
+                const overScriptLimit = scriptBytes > MAX_SCRIPT_BYTES;
+                const scenePreset = getScenePresetById(line.sceneId);
+                const usedFallbackModel =
+                  isLineReady &&
+                  Boolean(line.ttsModel) &&
+                  line.ttsModel !== PRIMARY_TTS_MODEL;
 
-              return (
-                <div key={line.id} className="space-y-2.5">
-                  {/* Pengatur Jeda / Overlap Speech di antara dua baris */}
-                  {index > 0 && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/[0.06] bg-[#13151A] px-3.5 py-2">
-                      <span className="text-[11px] font-medium text-[#9CA3AF]">
-                        Jeda / Tumpang tindih dengan baris #{String(index).padStart(2, "0")}
-                      </span>
-                      <div className="flex items-center gap-3 flex-1 sm:flex-initial sm:min-w-[280px]">
-                        <input
-                          type="range"
-                          min={-1500}
-                          max={1500}
-                          step={50}
-                          aria-label={`Jeda atau tumpang tindih baris ${index + 1}`}
-                          value={line.overlapMs}
-                          onChange={(e) =>
-                            onUpdateLine(line.id, {
-                              overlapMs: Number(e.target.value),
-                            })
-                          }
-                          className="studio-range flex-1"
-                        />
-                        <span className="font-mono tabular-nums text-xs text-[#E5A93C] min-w-[138px] text-right shrink-0">
-                          {formatOverlapLabel(line.overlapMs)}
+                return (
+                  <div key={line.id} className="space-y-2.5">
+                    {/* Pengatur Jeda / Overlap Speech di antara dua baris */}
+                    {index > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/[0.06] bg-[#13151A] px-3.5 py-2">
+                        <span className="text-[11px] font-medium text-[#9CA3AF]">
+                          Jeda / Tumpang tindih dengan baris #{String(index).padStart(2, "0")}
                         </span>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Kartu Baris Dialog */}
-                  <div
-                    onClick={() => onSelectLine(line.id)}
-                    className={`rounded-xl border p-4 transition-colors cursor-pointer ${
-                      isSelected
-                        ? "border-[#E5A93C]/55 bg-[#191C23]"
-                        : "border-white/[0.08] bg-[#191C23]/75 hover:border-white/[0.16]"
-                    }`}
-                  >
-                    {/* Header Baris */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                      <div className="flex flex-wrap items-center gap-2 min-w-0">
-                        <span className="font-mono tabular-nums text-xs font-semibold text-[#E5A93C]">
-                          #{String(index + 1).padStart(2, "0")}
-                        </span>
-                        <SpeakerNameInput
-                          value={line.speakerName}
-                          ariaLabel={`Nama pembicara baris ${index + 1}`}
-                          onEditStart={onDismissRenameAll}
-                          onCommit={(nextName) =>
-                            onCommitSpeakerRename(
-                              line.id,
-                              line.speakerName,
-                              nextName
-                            )
-                          }
-                        />
-                        <span className="text-xs text-[#9CA3AF] truncate">
-                          {actor.name} ({actor.baseVoice}) · {scenePreset.title}
-                          {line.emotion !== "netral" && line.emotionIntensity > 0
-                            ? ` · ${line.emotion} ${line.emotionIntensity}%`
-                            : ""}
-                        </span>
-                      </div>
-
-                      <div
-                        className="flex flex-wrap items-center gap-1.5"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelectLine(line.id);
-                            setMobileInspectorOpen(true);
-                          }}
-                          className="lg:hidden inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1.5 rounded-lg border border-white/[0.1] text-xs font-medium text-[#E5E7EB]"
-                        >
-                          <Sliders className="w-3.5 h-3.5 text-[#E5A93C]" />
-                          <span>Arahan</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={
-                            !line.rawText.trim() ||
-                            (!isLineReady && isAnyTtsRunning)
-                          }
-                          onClick={() => {
-                            if (isLineReady) {
-                              const audioEl = document.getElementById(
-                                `line-audio-${line.id}`
-                              ) as HTMLAudioElement | null;
-                              if (audioEl) {
-                                audioEl.currentTime = 0;
-                                void audioEl.play().catch(() => {});
-                                return;
-                              }
+                        <div className="flex items-center gap-3 flex-1 sm:flex-initial sm:min-w-[280px]">
+                          <input
+                            type="range"
+                            min={-1500}
+                            max={1500}
+                            step={50}
+                            aria-label={`Jeda atau tumpang tindih baris ${index + 1}`}
+                            value={line.overlapMs}
+                            onChange={(e) =>
+                              onUpdateLine(line.id, {
+                                overlapMs: Number(e.target.value),
+                              })
                             }
-                            onPreviewSingleLine(line.id);
-                          }}
-                          className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg border border-[#E5A93C]/40 bg-[#E5A93C]/10 text-xs font-medium text-[#FDE68A] hover:bg-[#E5A93C]/20 disabled:opacity-45 whitespace-nowrap transition-colors"
-                        >
-                          {line.status === "generating" ? (
-                            <>
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              <span>Memproses</span>
-                            </>
-                          ) : (
-                            <>
-                              <Play className="w-3.5 h-3.5" />
-                              <span>Dengar baris ini</span>
-                            </>
-                          )}
-                        </button>
-
-                        {isLineReady && (
-                          <button
-                            type="button"
-                            disabled={isAnyTtsRunning}
-                            onClick={() => onRegenerateLine(line.id)}
-                            className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1.5 rounded-lg border border-white/[0.12] bg-[#13151A] text-xs font-medium text-[#D1D5DB] hover:border-[#E5A93C]/45 hover:text-[#F3F4F6] disabled:opacity-45 whitespace-nowrap transition-colors"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5 text-[#E5A93C]" />
-                            <span>Buat ulang</span>
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          aria-label={`Hapus baris ${index + 1}`}
-                          onClick={() => onDeleteLine(line.id)}
-                          className="inline-flex items-center justify-center min-h-[36px] min-w-[36px] rounded-lg border border-white/[0.06] text-[#9CA3AF] hover:text-red-400 hover:border-red-500/30 transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Input Teks Kalimat */}
-                    <textarea
-                      id={`line-text-${line.id}`}
-                      rows={2}
-                      value={line.rawText}
-                      onFocus={() => onSelectLine(line.id)}
-                      onChange={(e) =>
-                        onUpdateLine(line.id, { rawText: e.target.value })
-                      }
-                      placeholder="Tulis kalimat dialog di sini..."
-                      className="w-full rounded-lg border border-white/[0.08] bg-[#0C0D10] px-3 py-2.5 text-sm leading-relaxed text-[#F3F4F6] placeholder-[#6B7280] focus:border-[#E5A93C] focus:outline-none"
-                    />
-
-                    {/* Hitungan Byte & Status Baris */}
-                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-[#9CA3AF]">
-                        <span
-                          className={
-                            overScriptLimit
-                              ? "text-amber-300"
-                              : nearScriptLimit
-                              ? "text-amber-400"
-                              : ""
-                          }
-                        >
-                          Teks: {byteStats.scriptBytes.toLocaleString("id-ID")} / 4.000 B
-                        </span>
-                        <span
-                          className={
-                            overTotalLimit
-                              ? "text-amber-300"
-                              : nearTotalLimit
-                              ? "text-amber-400"
-                              : ""
-                          }
-                        >
-                          Total + Arahan: {byteStats.totalBytes.toLocaleString("id-ID")} / 8.000 B
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        {line.status === "done" && stale && (
-                          <span className="inline-flex items-center gap-1 text-amber-300 font-medium">
-                            <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
-                            <span>Usang, perlu generate ulang</span>
+                            className="studio-range flex-1"
+                          />
+                          <span className="font-mono tabular-nums text-xs text-[#E5A93C] min-w-[138px] text-right shrink-0">
+                            {formatOverlapLabel(line.overlapMs)}
                           </span>
-                        )}
-
-                        {line.status === "done" &&
-                          !stale &&
-                          line.durationSec !== undefined && (
-                            <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span className="font-mono tabular-nums">
-                                Siap ({line.durationSec.toFixed(1)}d
-                                {line.chunksUsed && line.chunksUsed > 1
-                                  ? `, ${line.chunksUsed} bagian`
-                                  : ""}
-                                )
-                              </span>
-                            </span>
-                          )}
-                      </div>
-                    </div>
-
-                    {(overScriptLimit || overTotalLimit) && (
-                      <div className="mt-2 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
-                        <span>
-                          Melebihi batas per permintaan. Sistem akan memotong naskah per kalimat/paragraf secara otomatis, men-generate berurutan, lalu menyambungnya.
-                        </span>
+                        </div>
                       </div>
                     )}
 
-                    {!overScriptLimit &&
-                      !overTotalLimit &&
-                      (nearScriptLimit || nearTotalLimit) && (
-                        <div className="mt-2 flex items-center gap-1.5 text-[11px] text-amber-300">
-                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    {/* Kartu Baris Dialog */}
+                    <div
+                      onClick={() => onSelectLine(line.id)}
+                      className={`rounded-xl border p-4 transition-colors cursor-pointer ${
+                        isSelected
+                          ? "border-[#E5A93C]/55 bg-[#191C23]"
+                          : "border-white/[0.08] bg-[#191C23]/75 hover:border-white/[0.16]"
+                      }`}
+                    >
+                      {/* Header Baris */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="font-mono tabular-nums text-xs font-semibold text-[#E5A93C]">
+                            #{String(index + 1).padStart(2, "0")}
+                          </span>
+                          <SpeakerNameInput
+                            value={line.speakerName}
+                            ariaLabel={`Nama pembicara baris ${index + 1}`}
+                            onEditStart={onDismissRenameAll}
+                            onCommit={(nextName) =>
+                              onCommitSpeakerRename(
+                                line.id,
+                                line.speakerName,
+                                nextName
+                              )
+                            }
+                          />
+                          <span className="text-xs text-[#9CA3AF] truncate">
+                            {actor.name} ({formatActorVoiceLabel(actor)}) · {scenePreset.title}
+                            {line.emotion !== "netral" && line.emotionIntensity > 0
+                              ? ` · ${line.emotion} ${line.emotionIntensity}%`
+                              : ""}
+                          </span>
+                        </div>
+
+                        <div
+                          className="flex flex-wrap items-center gap-1.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectLine(line.id);
+                              setMobileInspectorOpen(true);
+                            }}
+                            className="lg:hidden inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1.5 rounded-lg border border-white/[0.1] text-xs font-medium text-[#E5E7EB]"
+                          >
+                            <Sliders className="w-3.5 h-3.5 text-[#E5A93C]" />
+                            <span>Arahan</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={
+                              !line.rawText.trim() ||
+                              (!isLineReady && isAnyTtsRunning)
+                            }
+                            onClick={() => {
+                              if (isLineReady) {
+                                const audioEl = document.getElementById(
+                                  `line-audio-${line.id}`
+                                ) as HTMLAudioElement | null;
+                                if (audioEl) {
+                                  audioEl.currentTime = 0;
+                                  void audioEl.play().catch(() => {});
+                                  return;
+                                }
+                              }
+                              onPreviewSingleLine(line.id);
+                            }}
+                            className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg border border-[#E5A93C]/40 bg-[#E5A93C]/10 text-xs font-medium text-[#FDE68A] hover:bg-[#E5A93C]/20 disabled:opacity-45 whitespace-nowrap transition-colors"
+                          >
+                            {line.status === "generating" ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>Memproses</span>
+                              </>
+                            ) : (
+                              <>
+                                <Play className="w-3.5 h-3.5" />
+                                <span>Dengar baris ini</span>
+                              </>
+                            )}
+                          </button>
+
+                          {isLineReady && (
+                            <button
+                              type="button"
+                              disabled={isAnyTtsRunning}
+                              onClick={() => onRegenerateLine(line.id)}
+                              className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1.5 rounded-lg border border-white/[0.12] bg-[#13151A] text-xs font-medium text-[#D1D5DB] hover:border-[#E5A93C]/45 hover:text-[#F3F4F6] disabled:opacity-45 whitespace-nowrap transition-colors"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5 text-[#E5A93C]" />
+                              <span>Buat ulang</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            aria-label={`Hapus baris ${index + 1}`}
+                            onClick={() => onDeleteLine(line.id)}
+                            className="inline-flex items-center justify-center min-h-[36px] min-w-[36px] rounded-lg border border-white/[0.06] text-[#9CA3AF] hover:text-red-400 hover:border-red-500/30 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Input Teks Kalimat */}
+                      <textarea
+                        id={`line-text-${line.id}`}
+                        rows={2}
+                        value={line.rawText}
+                        onFocus={() => onSelectLine(line.id)}
+                        onChange={(e) =>
+                          onUpdateLine(line.id, { rawText: e.target.value })
+                        }
+                        placeholder="Tulis kalimat dialog di sini..."
+                        className="w-full rounded-lg border border-white/[0.08] bg-[#0C0D10] px-3 py-2.5 text-sm leading-relaxed text-[#F3F4F6] placeholder-[#6B7280] focus:border-[#E5A93C] focus:outline-none"
+                      />
+
+                      {/* Hitungan Byte & Status Baris */}
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-[#9CA3AF]">
+                          <span
+                            className={
+                              overScriptLimit
+                                ? "text-amber-300"
+                                : nearScriptLimit
+                                ? "text-amber-400"
+                                : ""
+                            }
+                          >
+                            Teks: {scriptBytes.toLocaleString("id-ID")} / 4.000 B
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {usedFallbackModel && (
+                            <span className="text-[11px] text-amber-300/90">
+                              memakai model cadangan
+                            </span>
+                          )}
+
+                          {line.status === "done" && stale && (
+                            <span className="inline-flex items-center gap-1 text-amber-300 font-medium">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                              <span>Usang, perlu generate ulang</span>
+                            </span>
+                          )}
+
+                          {line.status === "done" &&
+                            !stale &&
+                            line.durationSec !== undefined && (
+                              <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span className="font-mono tabular-nums">
+                                  Siap ({line.durationSec.toFixed(1)}d
+                                  {line.chunksUsed && line.chunksUsed > 1
+                                    ? `, ${line.chunksUsed} bagian`
+                                    : ""}
+                                  )
+                                </span>
+                              </span>
+                            )}
+                        </div>
+                      </div>
+
+                      {overScriptLimit && (
+                        <div className="mt-2 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
                           <span>
-                            Mendekati batas 4.000 / 8.000 byte per permintaan.
+                            Melebihi batas 4.000 byte per permintaan. Sistem akan memotong naskah per kalimat/paragraf secara otomatis, men-generate berurutan, lalu menyambungnya.
                           </span>
                         </div>
                       )}
 
-                    {line.status === "error" && line.errorMessage && (
-                      <div
-                        className="mt-2.5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2.5 text-xs text-red-200"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="flex items-start gap-2 min-w-0 flex-1">
-                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
-                          <span>{line.errorMessage}</span>
+                      {!overScriptLimit && nearScriptLimit && (
+                        <div className="mt-2 flex items-center gap-1.5 text-[11px] text-amber-300">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            Mendekati batas 4.000 byte per permintaan.
+                          </span>
                         </div>
-                        <button
-                          type="button"
-                          disabled={isAnyTtsRunning}
-                          onClick={() => onPreviewSingleLine(line.id)}
-                          className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-md border border-red-400/40 bg-red-500/20 text-xs font-semibold text-red-100 hover:bg-red-500/30 disabled:opacity-45 whitespace-nowrap shrink-0 transition-colors"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span>Coba lagi</span>
-                        </button>
-                      </div>
-                    )}
+                      )}
 
-                    {/* Sembunyikan pemutar audio lama bila baris sudah usang */}
-                    {line.status === "done" && !stale && line.audioUrl && (
-                      <div
-                        className="mt-3 pt-2.5 border-t border-white/[0.06]"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <audio
-                          id={`line-audio-${line.id}`}
-                          controls
-                          src={line.audioUrl}
-                          className="w-full h-9"
-                        />
-                      </div>
-                    )}
+                      {line.status === "error" && line.errorMessage && (
+                        <div
+                          className="mt-2.5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2.5 text-xs text-red-200"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="flex items-start gap-2 min-w-0 flex-1">
+                            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+                            <span>{line.errorMessage}</span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isAnyTtsRunning}
+                            onClick={() => onPreviewSingleLine(line.id)}
+                            className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-md border border-red-400/40 bg-red-500/20 text-xs font-semibold text-red-100 hover:bg-red-500/30 disabled:opacity-45 whitespace-nowrap shrink-0 transition-colors"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Coba lagi</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Sembunyikan pemutar audio lama bila baris sudah usang */}
+                      {line.status === "done" && !stale && line.audioUrl && (
+                        <div
+                          className="mt-3 pt-2.5 border-t border-white/[0.06]"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <audio
+                            id={`line-audio-${line.id}`}
+                            controls
+                            src={line.audioUrl}
+                            className="w-full h-9"
+                          />
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
+                );
               })}
             </>
           )}

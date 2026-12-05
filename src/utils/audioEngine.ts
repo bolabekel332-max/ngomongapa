@@ -286,6 +286,60 @@ function encodeAudioBufferToWav(
   return wrapPcmWithWavHeader(pcmBytes, sampleRate);
 }
 
+/**
+ * Mengonversi Blob audio apa pun menjadi WAV 24kHz mono 16-bit PCM
+ * dan mengembalikan byte WAV, Blob audio/wav, serta durasi asli dalam detik.
+ */
+export async function convertBlobToWav24kMono(blob: Blob): Promise<{
+  wavBytes: Uint8Array;
+  wavBlob: Blob;
+  durationSec: number;
+}> {
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext })
+      .webkitAudioContext;
+  if (!AudioCtx) {
+    throw new Error("Browser ini tidak mendukung dekode audio (Web Audio API).");
+  }
+
+  const arrayBuffer = await blob.arrayBuffer();
+  const audioCtx = new AudioCtx();
+  let decodedBuffer: AudioBuffer;
+  try {
+    decodedBuffer = await audioCtx.decodeAudioData(arrayBuffer);
+  } catch {
+    throw new Error(
+      "Berkas audio tidak dapat didekode. Pastikan rekaman atau file audio valid."
+    );
+  } finally {
+    await audioCtx.close().catch(() => {});
+  }
+
+  const durationSec = decodedBuffer.duration;
+  const targetSamples = Math.max(
+    1,
+    Math.ceil(durationSec * DEFAULT_SAMPLE_RATE)
+  );
+  const offlineCtx = new OfflineAudioContext(
+    NUM_CHANNELS,
+    targetSamples,
+    DEFAULT_SAMPLE_RATE
+  );
+  const source = offlineCtx.createBufferSource();
+  source.buffer = decodedBuffer;
+  source.connect(offlineCtx.destination);
+  source.start(0);
+
+  const renderedBuffer = await offlineCtx.startRendering();
+  const wavBytes = encodeAudioBufferToWav(renderedBuffer, DEFAULT_SAMPLE_RATE);
+  const safeCopy = new Uint8Array(wavBytes.byteLength);
+  safeCopy.set(wavBytes);
+  const wavBlob = new Blob([safeCopy.buffer], { type: "audio/wav" });
+
+  return { wavBytes, wavBlob, durationSec };
+}
+
 function resampleFloat32Linear(
   input: Float32Array,
   fromRate: number,

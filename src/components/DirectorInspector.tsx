@@ -7,8 +7,10 @@ import {
 } from "../data/presets";
 import type { ActorProfile, DialogueLine, EmotionId } from "../types/studio";
 import {
+  MAX_STYLE_CHARS,
   buildDirectorPromptParts,
   getScenePresetById,
+  getUtf8ByteLength,
   intensityToIndonesianAdverb,
 } from "../utils/promptBuilder";
 
@@ -52,33 +54,30 @@ export function DirectorInspector({
     ? buildDirectorPromptParts(line, actor)
     : null;
 
-  const isSceneTextEdited =
-    line.customSceneText.trim() !== activeScenePreset.scenePrompt.trim() ||
-    line.customDirectorNotes.trim() !== activeScenePreset.directorNotes.trim();
+  const isStyleEdited =
+    line.customStyleText.trim() !== activeScenePreset.styleEn.trim();
 
   const applyScenePreset = (sceneId: string) => {
     const preset = getScenePresetById(sceneId);
     onUpdateLine(line.id, {
       sceneId: preset.id,
-      customSceneText: preset.scenePrompt,
-      customDirectorNotes: preset.directorNotes,
+      customStyleText: preset.styleEn,
     });
     setPendingSceneId(null);
   };
 
   const handleSelectScene = (sceneId: string) => {
     if (sceneId === line.sceneId) return;
-    if (isSceneTextEdited) {
+    if (isStyleEdited) {
       setPendingSceneId(sceneId);
       return;
     }
     applyScenePreset(sceneId);
   };
 
-  const handleResetSceneText = () => {
+  const handleResetSceneStyle = () => {
     onUpdateLine(line.id, {
-      customSceneText: activeScenePreset.scenePrompt,
-      customDirectorNotes: activeScenePreset.directorNotes,
+      customStyleText: activeScenePreset.styleEn,
     });
     setPendingSceneId(null);
   };
@@ -97,7 +96,7 @@ export function DirectorInspector({
             {actor ? ` (${actor.name})` : ""}
           </p>
           <h3 className="font-display text-base font-semibold text-[#F3F4F6] truncate mt-0.5">
-            Inspektor Adegan & Emosi
+            Inspektor Adegan &amp; Emosi
           </h3>
         </div>
         {onCloseMobile && (
@@ -120,18 +119,18 @@ export function DirectorInspector({
           </label>
           <button
             type="button"
-            onClick={handleResetSceneText}
+            onClick={handleResetSceneStyle}
             className="inline-flex items-center gap-1 text-xs text-[#9CA3AF] hover:text-[#E5A93C] transition-colors"
           >
             <RotateCcw className="w-3 h-3" />
-            <span>Reset teks bawaan</span>
+            <span>Reset ke bawaan adegan</span>
           </button>
         </div>
 
         {pendingScenePreset && (
           <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-2 text-xs text-amber-100">
             <p className="leading-relaxed">
-              Teks adegan atau arahan sudah Anda ubah. Timpa dengan bawaan{" "}
+              Gaya (style) adegan sudah Anda ubah. Timpa dengan bawaan{" "}
               <strong>{pendingScenePreset.title}</strong>?
             </p>
             <div className="flex items-center gap-2">
@@ -183,41 +182,38 @@ export function DirectorInspector({
           })}
         </div>
 
-        <div className="space-y-2 pt-1">
-          <div>
+        <div className="pt-1">
+          <div className="flex items-center justify-between mb-1">
             <label
-              htmlFor={`scene-text-${line.id}`}
-              className="block text-[11px] font-medium text-[#9CA3AF] mb-1"
+              htmlFor={`style-text-${line.id}`}
+              className="block text-[11px] font-medium text-[#9CA3AF]"
             >
-              THE SCENE (Bisa diedit bebas)
+              Gaya (style)
             </label>
-            <textarea
-              id={`scene-text-${line.id}`}
-              rows={2}
-              value={line.customSceneText}
-              onChange={(e) =>
-                onUpdateLine(line.id, { customSceneText: e.target.value })
-              }
-              className="w-full rounded-lg border border-white/[0.08] bg-[#13151A] px-3 py-2 text-xs text-[#F3F4F6] placeholder-[#6B7280] focus:border-[#E5A93C] focus:outline-none"
-            />
-          </div>
-          <div>
-            <label
-              htmlFor={`director-notes-${line.id}`}
-              className="block text-[11px] font-medium text-[#9CA3AF] mb-1"
+            <span
+              className={`font-mono tabular-nums text-[11px] ${
+                line.customStyleText.length >= MAX_STYLE_CHARS
+                  ? "text-amber-300"
+                  : "text-[#9CA3AF]"
+              }`}
             >
-              DIRECTOR&apos;S NOTES (Arahan gaya bicara)
-            </label>
-            <textarea
-              id={`director-notes-${line.id}`}
-              rows={3}
-              value={line.customDirectorNotes}
-              onChange={(e) =>
-                onUpdateLine(line.id, { customDirectorNotes: e.target.value })
-              }
-              className="w-full rounded-lg border border-white/[0.08] bg-[#13151A] px-3 py-2 text-xs text-[#F3F4F6] placeholder-[#6B7280] focus:border-[#E5A93C] focus:outline-none"
-            />
+              {line.customStyleText.length}/{MAX_STYLE_CHARS}
+            </span>
           </div>
+          <textarea
+            id={`style-text-${line.id}`}
+            rows={2}
+            maxLength={MAX_STYLE_CHARS}
+            value={line.customStyleText}
+            onChange={(e) => {
+              const singleLine = e.target.value
+                .replace(/[\r\n]+/g, " ")
+                .slice(0, MAX_STYLE_CHARS);
+              onUpdateLine(line.id, { customStyleText: singleLine });
+            }}
+            placeholder="Misal: hushed, slow, suspenseful"
+            className="w-full rounded-lg border border-white/[0.08] bg-[#13151A] px-3 py-2 text-xs text-[#F3F4F6] placeholder-[#6B7280] focus:border-[#E5A93C] focus:outline-none"
+          />
         </div>
       </section>
 
@@ -304,12 +300,12 @@ export function DirectorInspector({
         <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.07] px-3 py-2 text-[11px] text-amber-200/90 leading-relaxed">
           <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
           <span>
-            Perhatian: sebagian tag ekspresi kadang malah ikut dibacakan oleh model, jadi disarankan tes dulu lewat tombol <strong>Dengar baris ini</strong>.
+            Perhatian: tag dikirim ke model dalam format kurung sudut (&lt;laugh&gt;, &lt;whispers&gt;, &lt;short pause&gt;, dst.); tag kurung siku lama otomatis dikonversi. Sebagian tag kadang ikut dibacakan jika tidak cocok konteks, jadi tes dulu lewat <strong>Dengar baris ini</strong>.
           </span>
         </div>
       </section>
 
-      {/* Pratinjau Prompt Terstruktur yang Dikirim ke Gemini */}
+      {/* Pratinjau Payload yang Dikirim ke Gemini */}
       {promptPreview && (
         <section className="pt-2 border-t border-white/[0.07]">
           <button
@@ -317,7 +313,9 @@ export function DirectorInspector({
             onClick={() => setShowRawPreview((v) => !v)}
             className="flex w-full items-center justify-between py-1.5 text-xs font-medium text-[#9CA3AF] hover:text-[#F3F4F6]"
           >
-            <span>Lihat arahan final ke model ({promptPreview.totalBytes} byte)</span>
+            <span className="font-mono tabular-nums">
+              Lihat gaya &amp; naskah ke model ({getUtf8ByteLength(promptPreview.translatedScript)} B · style {promptPreview.styleText.length}/200)
+            </span>
             {showRawPreview ? (
               <ChevronUp className="w-4 h-4" />
             ) : (
@@ -326,7 +324,7 @@ export function DirectorInspector({
           </button>
           {showRawPreview && (
             <pre className="mt-2 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg border border-white/[0.07] bg-[#0C0D10] p-3 font-mono text-[11px] leading-relaxed text-[#9CA3AF]">
-              {promptPreview.fullPrompt}
+              {`style: ${promptPreview.styleText || "(kosong)"}\n\ntranscript:\n${promptPreview.translatedScript || "(kosong)"}`}
             </pre>
           )}
         </section>

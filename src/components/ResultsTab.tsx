@@ -41,6 +41,7 @@ interface DiagnosticResult {
   mimeType: string;
   sampleRate: number;
   durationSec: number;
+  model: string;
 }
 
 export function ResultsTab({
@@ -102,16 +103,16 @@ export function ResultsTab({
   const runDiagnosticTest = async (
     key: string,
     label: string,
-    directorBlock: string,
+    style: string,
     transcript: string
   ) => {
     setTestLoadingKey(key);
     setTestError(null);
     try {
       const res = await generateDiagnosticTestAudio({
-        directorBlock,
+        style,
         transcript,
-        voiceName: "Kore",
+        voice: "Kore",
       });
       const prevResults = testResultsRef.current;
       for (const oldItem of prevResults) {
@@ -156,6 +157,9 @@ export function ResultsTab({
       setTestModeOpen(true);
     }
   };
+
+  const plainTestSentence =
+    "Selamat pagi, hari ini cuacanya cerah sekali untuk berjalan santai.";
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto">
@@ -412,7 +416,7 @@ export function ResultsTab({
                 Mode Uji Model Suara (Kore)
               </h3>
               <p className="text-xs text-[#9CA3AF] mt-0.5">
-                Gunakan tombol di bawah untuk menguji langsung apakah blok arahan atau tag dibacakan keras oleh model, sekaligus memeriksa format audio dari server.
+                Uji langsung Gemini 3.8 TTS dengan speechMetadata.style dan 9 tag kurung sudut, serta periksa model yang merespons dan format audionya.
               </p>
             </div>
 
@@ -422,20 +426,20 @@ export function ResultsTab({
                 disabled={testLoadingKey !== null}
                 onClick={() =>
                   runDiagnosticTest(
-                    "no-dir",
-                    "1. Tanpa blok arahan",
+                    "plain",
+                    "1. Kalimat polos",
                     "",
-                    "Selamat pagi, hari ini cuacanya cerah sekali untuk berjalan santai."
+                    plainTestSentence
                   )
                 }
                 className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg border border-white/[0.1] bg-[#191C23] text-xs font-medium text-[#E5E7EB] hover:border-[#E5A93C]/50 disabled:opacity-45"
               >
-                {testLoadingKey === "no-dir" ? (
+                {testLoadingKey === "plain" ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <Play className="w-3.5 h-3.5 text-[#E5A93C]" />
                 )}
-                <span>(1) Kalimat tanpa arahan</span>
+                <span>(1) Kalimat polos</span>
               </button>
 
               <button
@@ -443,24 +447,20 @@ export function ResultsTab({
                 disabled={testLoadingKey !== null}
                 onClick={() =>
                   runDiagnosticTest(
-                    "with-dir",
-                    "2. Dengan AUDIO PROFILE + THE SCENE + DIRECTOR'S NOTES",
-                    [
-                      "AUDIO PROFILE:\nPembicara: Uji Suara. Karakter usia: dewasa. Gaya logat: Indonesia baku.",
-                      "THE SCENE:\nStudio rekaman suara yang hangat dan tenang.",
-                      "DIRECTOR'S NOTES:\nBacakan kalimat dengan santai, ramah, dan artikulasi jelas.",
-                    ].join("\n\n"),
-                    "Selamat pagi, hari ini cuacanya cerah sekali untuk berjalan santai."
+                    "whisper-style",
+                    '2. Style "whispering, slow"',
+                    "whispering, slow",
+                    plainTestSentence
                   )
                 }
                 className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg border border-white/[0.1] bg-[#191C23] text-xs font-medium text-[#E5E7EB] hover:border-[#E5A93C]/50 disabled:opacity-45"
               >
-                {testLoadingKey === "with-dir" ? (
+                {testLoadingKey === "whisper-style" ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <Play className="w-3.5 h-3.5 text-[#E5A93C]" />
                 )}
-                <span>(2) Kalimat dengan blok arahan</span>
+                <span>(2) Style &ldquo;whispering, slow&rdquo;</span>
               </button>
 
               <button
@@ -472,8 +472,8 @@ export function ResultsTab({
                   ).join(" ");
                   runDiagnosticTest(
                     "all-tags",
-                    "3. Uji 9 tag vocalization Inggris",
-                    "AUDIO PROFILE:\nPembicara uji tag ekspresi.\n\nTHE SCENE:\nStudio uji coba.\n\nDIRECTOR'S NOTES:\nIkuti setiap tag ekspresi dalam kurung siku tanpa membacakan teks tag-nya.",
+                    "3. Semua 9 tag kurung sudut",
+                    "natural and expressive",
                     tagSentence
                   );
                 }}
@@ -484,7 +484,7 @@ export function ResultsTab({
                 ) : (
                   <Play className="w-3.5 h-3.5 text-[#E5A93C]" />
                 )}
-                <span>(3) Semua 9 tag vocalization</span>
+                <span>(3) Semua 9 tag kurung sudut</span>
               </button>
             </div>
 
@@ -506,7 +506,7 @@ export function ResultsTab({
                         {res.label}
                       </span>
                       <span className="font-mono tabular-nums text-[11px] text-[#E5A93C]">
-                        mimeType: {res.mimeType} · rate: {res.sampleRate} Hz ·{" "}
+                        model: {res.model} · mimeType: {res.mimeType} · rate: {res.sampleRate} Hz ·{" "}
                         {res.durationSec.toFixed(1)}d
                       </span>
                     </div>

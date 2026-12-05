@@ -1,4 +1,4 @@
-import { Cpu, Loader2, Mic2, Sparkles, Square, Users, Volume2 } from "lucide-react";
+import { Loader2, Mic2, Sparkles, Square, Users, Volume2 } from "lucide-react";
 import type { MainTabId } from "../types/studio";
 
 interface TopBarProps {
@@ -10,8 +10,6 @@ interface TopBarProps {
   progressText?: string;
   hasLines: boolean;
   readyCount: number;
-  openRouterModel: string;
-  onOpenOpenRouterModal: () => void;
 }
 
 const NAV_ITEMS: { id: MainTabId; label: string; mobileLabel: string }[] = [
@@ -30,8 +28,6 @@ export function TopBar({
   progressText,
   hasLines,
   readyCount,
-  openRouterModel,
-  onOpenOpenRouterModal,
 }: TopBarProps) {
   return (
     <>
@@ -78,18 +74,8 @@ export function TopBar({
             })}
           </nav>
 
-          {/* Zona 3: Tombol OpenRouter & Tombol Aksi Utama */}
+          {/* Zona 3: Tombol Aksi Utama */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={onOpenOpenRouterModal}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/[0.12] bg-white/[0.04] text-xs font-medium text-[#D1D5DB] hover:bg-white/[0.08] hover:text-white transition-colors"
-              title="Pengaturan Model OpenRouter"
-            >
-              <Cpu className="w-3.5 h-3.5 text-[#E5A93C] shrink-0" />
-              <span className="hidden md:inline max-w-[100px] truncate">{openRouterModel}</span>
-            </button>
-
             {isGeneratingAll ? (
               <>
                 <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-mono tabular-nums text-[#FDE68A] whitespace-nowrap">
