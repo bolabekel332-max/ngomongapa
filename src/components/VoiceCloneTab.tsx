@@ -502,8 +502,6 @@ export function VoiceCloneTab({
         consentAudioBase64,
       });
 
-      if (!isMountedRef.current) return;
-
       const newActor: ActorProfile = {
         id: `rep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         name: res.displayName || cleanName,
@@ -519,6 +517,9 @@ export function VoiceCloneTab({
       };
 
       onSaveActor(newActor);
+
+      if (!isMountedRef.current) return;
+
       setReplicatedActor(newActor);
       setRepActorName("");
       setPreparedRefAudio(null);

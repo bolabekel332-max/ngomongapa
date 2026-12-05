@@ -263,3 +263,69 @@ export const SAMPLE_DIALOGUE_SCRIPT = `Pak Budi: Eh, kopi susu gula aren satu la
 Bu Ratna: Sebentar Pak Budi, [Menghela napas] ini gorengan baru aja masuk wajan, jangan buru-buru.
 Raka: [Terkekeh] Sabar, Pak! Ibu kos aja kalau nagih bulanan nggak segitunya.
 Bu Ratna: Eh Raka, [Berteriak] ngomongin saya barusan ya?! Bayar listrik bulan ini belum lunas lho!`;
+
+export const PRESET_VOICE_DESIGN_SPECS: Array<{
+  presetKey: string;
+  presetId: string;
+  defaultName: string;
+  gender: "male" | "female";
+  description: string;
+}> = [
+  {
+    presetKey: "bapak-warung",
+    presetId: "preset-bapak-warung",
+    defaultName: "Bapak Warung",
+    gender: "male",
+    description:
+      "A friendly middle-aged Javanese-accented Indonesian man in his 50s, warm slightly gravelly voice, relaxed and chatty.",
+  },
+  {
+    presetKey: "ibu-kos",
+    presetId: "preset-ibu-kos",
+    defaultName: "Ibu Kos Cerewet",
+    gender: "female",
+    description:
+      "A sharp-tongued middle-aged Betawi-accented Indonesian woman in her 50s, quick and nagging, very expressive.",
+  },
+  {
+    presetKey: "abang-ojol",
+    presetId: "preset-abang-ojol",
+    defaultName: "Abang Ojol",
+    gender: "male",
+    description:
+      "A cheerful young Betawi-accented Indonesian man in his 20s, casual street slang, energetic and friendly.",
+  },
+  {
+    presetKey: "kakek-bijak",
+    presetId: "preset-kakek-bijak",
+    defaultName: "Kakek Bijak",
+    gender: "male",
+    description:
+      "An elderly Javanese-accented Indonesian grandfather in his 70s, deep gravelly voice, slow, calm and wise.",
+  },
+  {
+    presetKey: "penyiar-radio",
+    presetId: "preset-penyiar-radio",
+    defaultName: "Penyiar Radio",
+    gender: "female",
+    description:
+      "A warm, clear Indonesian radio announcer in her 30s, smooth and friendly, standard Indonesian.",
+  },
+  {
+    presetKey: "mc-acara",
+    presetId: "preset-mc-acara",
+    defaultName: "MC Acara",
+    gender: "male",
+    description:
+      "A loud, lively Indonesian male master of ceremonies in his 30s, charismatic, fast and energetic, standard Indonesian.",
+  },
+  {
+    presetKey: "tokoh-antagonis",
+    presetId: "preset-tokoh-antagonis",
+    defaultName: "Tokoh Antagonis",
+    gender: "male",
+    description:
+      "A cold, menacing Indonesian man in his 40s, low and slow, quiet intimidation, standard Indonesian.",
+  },
+];
+

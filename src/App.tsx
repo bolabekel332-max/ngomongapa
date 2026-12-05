@@ -11,6 +11,7 @@ import {
   DEFAULT_ACTOR_PRESETS,
   EMOTION_OPTIONS,
   GEMINI_VOICES,
+  PRESET_VOICE_DESIGN_SPECS,
   SAMPLE_DIALOGUE_SCRIPT,
   SCENE_PRESETS,
 } from "./data/presets";
@@ -21,12 +22,14 @@ import {
   generateDialogueLineAudio,
   generateVoicePreviewAudio,
 } from "./services/ttsClient";
-import { deleteGoogleVoice } from "./services/voiceCloneModule";
+import { deleteGoogleVoice, designVoice } from "./services/voiceCloneModule";
 import type {
   ActorProfile,
   DialogueLine,
   MainTabId,
   MixedResult,
+  PresetUpgradeProgress,
+  PresetUpgradeSummary,
 } from "./types/studio";
 import { mixDialogueLinesWithOverlap } from "./utils/audioEngine";
 import {
@@ -47,6 +50,23 @@ const VALID_ACCENT_SET = new Set<string>(ACCENT_OPTIONS.map((o) => o.value));
 const VALID_EMOTION_SET = new Set<string>(EMOTION_OPTIONS.map((o) => o.id));
 
 const VALID_VOICE_ID_REGEX = /^[A-Za-z0-9_\-.:+=\/]{3,8000}$/;
+
+function isPermissionOrQuotaError(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes("tier 1") ||
+    lower.includes("401") ||
+    lower.includes("403") ||
+    lower.includes("429") ||
+    lower.includes("kuota") ||
+    lower.includes("batas laju") ||
+    lower.includes("permission_denied") ||
+    lower.includes("access_denied") ||
+    lower.includes("kode akses") ||
+    lower.includes("izin") ||
+    lower.includes("gemini_api_key")
+  );
+}
 
 function isValidActorProfile(item: unknown): item is ActorProfile {
   if (!item || typeof item !== "object") return false;
@@ -404,6 +424,18 @@ export default function App() {
     Record<string, string>
   >({});
   const [isClonePreviewRunning, setIsClonePreviewRunning] = useState(false);
+
+  // Batch Upgrade 7 Preset Roles State (disimpan di App agar tetap berjalan saat pindah tab)
+  const [isUpgradingPresets, setIsUpgradingPresets] = useState(false);
+  const [presetUpgradeProgress, setPresetUpgradeProgress] =
+    useState<PresetUpgradeProgress | null>(null);
+  const [presetUpgradeSummary, setPresetUpgradeSummary] =
+    useState<PresetUpgradeSummary | null>(null);
+
+  const actorsRef = useRef(actors);
+  actorsRef.current = actors;
+
+  const isUpgradingPresetsRef = useRef(false);
 
   const linesRef = useRef(lines);
   linesRef.current = lines;
@@ -976,6 +1008,91 @@ export default function App() {
     return missing.length;
   };
 
+  const handleUpgradePresets = async () => {
+    if (isUpgradingPresetsRef.current) return;
+
+    const currentActors = actorsRef.current;
+    const targets = PRESET_VOICE_DESIGN_SPECS.flatMap((spec) => {
+      const actor = currentActors.find(
+        (a) => a.presetKey === spec.presetKey || a.id === spec.presetId
+      );
+      if (!actor || (actor.voiceSource && actor.voiceSource !== "gemini")) {
+        return [];
+      }
+      return [{ spec, actor }];
+    });
+
+    if (targets.length === 0) return;
+
+    isUpgradingPresetsRef.current = true;
+    setIsUpgradingPresets(true);
+    setPresetUpgradeSummary(null);
+
+    const succeeded: string[] = [];
+    const failed: Array<{ name: string; reason: string }> = [];
+    let stoppedEarlyReason: string | undefined;
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const { spec, actor } = targets[i];
+        setPresetUpgradeProgress({
+          current: i + 1,
+          total: targets.length,
+          currentName: actor.name,
+        });
+
+        try {
+          const res = await designVoice({
+            displayName: actor.name,
+            description: spec.description,
+            gender: spec.gender,
+            languageCode: "id-ID",
+          });
+
+          handleSaveActor({
+            ...actor,
+            id: actor.id,
+            presetKey: actor.presetKey ?? spec.presetKey,
+            isPreset: actor.isPreset ?? true,
+            gender: spec.gender,
+            voiceSource: "designed-gemini",
+            clonedVoiceId: res.voiceId,
+            cloneProvider: "Gemini Voice Design",
+            cloneSampleSummary: spec.description,
+          });
+          succeeded.push(actor.name);
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : "Gagal membuat suara desain.";
+          failed.push({ name: actor.name, reason: msg });
+
+          if (isPermissionOrQuotaError(msg)) {
+            stoppedEarlyReason = msg;
+            for (let j = i + 1; j < targets.length; j++) {
+              failed.push({
+                name: targets[j].actor.name,
+                reason: "Dihentikan otomatis (tetap memakai suara bawaan).",
+              });
+            }
+            break;
+          }
+        }
+      }
+
+      setPresetUpgradeSummary({
+        succeeded,
+        failed,
+        stoppedEarlyReason,
+      });
+    } finally {
+      isUpgradingPresetsRef.current = false;
+      setIsUpgradingPresets(false);
+      setPresetUpgradeProgress(null);
+    }
+  };
+
   const generateSingleLineInternal = async (
     line: DialogueLine,
     options?: {
@@ -1409,6 +1526,11 @@ export default function App() {
             previewLoadingVoice={previewLoadingVoice}
             voicePreviewErrors={voicePreviewErrors}
             isAnyTtsRunning={isAnyTtsRunning}
+            isUpgradingPresets={isUpgradingPresets}
+            presetUpgradeProgress={presetUpgradeProgress}
+            presetUpgradeSummary={presetUpgradeSummary}
+            onUpgradePresets={() => void handleUpgradePresets()}
+            onClearPresetUpgradeSummary={() => setPresetUpgradeSummary(null)}
             onPreviewVoice={handlePreviewVoice}
             onUpdateVoiceNote={(voiceName, note) =>
               setVoiceNotes((prev) => ({ ...prev, [voiceName]: note }))

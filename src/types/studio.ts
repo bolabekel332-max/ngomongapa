@@ -148,3 +148,16 @@ export interface VoiceLibraryItem {
   accent?: string;
   languageCode?: string;
 }
+
+export interface PresetUpgradeProgress {
+  current: number;
+  total: number;
+  currentName: string;
+}
+
+export interface PresetUpgradeSummary {
+  succeeded: string[];
+  failed: Array<{ name: string; reason: string }>;
+  stoppedEarlyReason?: string;
+}
+

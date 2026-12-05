@@ -19,6 +19,7 @@ import {
   AGE_OPTIONS,
   DEFAULT_ACTOR_PRESETS,
   GEMINI_VOICES,
+  PRESET_VOICE_DESIGN_SPECS,
 } from "../data/presets";
 import {
   designVoice,
@@ -30,6 +31,8 @@ import type {
   ActorProfile,
   ActorTraits,
   AgeCategory,
+  PresetUpgradeProgress,
+  PresetUpgradeSummary,
   VoiceLibraryItem,
 } from "../types/studio";
 import {
@@ -45,6 +48,11 @@ interface ActorBankTabProps {
   previewLoadingVoice: string | null;
   voicePreviewErrors: Record<string, string>;
   isAnyTtsRunning: boolean;
+  isUpgradingPresets: boolean;
+  presetUpgradeProgress: PresetUpgradeProgress | null;
+  presetUpgradeSummary: PresetUpgradeSummary | null;
+  onUpgradePresets: () => void;
+  onClearPresetUpgradeSummary: () => void;
   onPreviewVoice: (voiceName: string) => void;
   onUpdateVoiceNote: (voiceName: string, note: string) => void;
   onSaveActor: (actor: ActorProfile) => void;
@@ -61,88 +69,6 @@ const DEFAULT_TRAITS: ActorTraits = {
 };
 
 const MAX_CUSTOM_VOICES_QUOTA = 200;
-
-const PRESET_VOICE_DESIGN_SPECS: Array<{
-  presetKey: string;
-  presetId: string;
-  defaultName: string;
-  gender: "male" | "female";
-  description: string;
-}> = [
-  {
-    presetKey: "bapak-warung",
-    presetId: "preset-bapak-warung",
-    defaultName: "Bapak Warung",
-    gender: "male",
-    description:
-      "A friendly middle-aged Javanese-accented Indonesian man in his 50s, warm slightly gravelly voice, relaxed and chatty.",
-  },
-  {
-    presetKey: "ibu-kos",
-    presetId: "preset-ibu-kos",
-    defaultName: "Ibu Kos Cerewet",
-    gender: "female",
-    description:
-      "A sharp-tongued middle-aged Betawi-accented Indonesian woman in her 50s, quick and nagging, very expressive.",
-  },
-  {
-    presetKey: "abang-ojol",
-    presetId: "preset-abang-ojol",
-    defaultName: "Abang Ojol",
-    gender: "male",
-    description:
-      "A cheerful young Betawi-accented Indonesian man in his 20s, casual street slang, energetic and friendly.",
-  },
-  {
-    presetKey: "kakek-bijak",
-    presetId: "preset-kakek-bijak",
-    defaultName: "Kakek Bijak",
-    gender: "male",
-    description:
-      "An elderly Javanese-accented Indonesian grandfather in his 70s, deep gravelly voice, slow, calm and wise.",
-  },
-  {
-    presetKey: "penyiar-radio",
-    presetId: "preset-penyiar-radio",
-    defaultName: "Penyiar Radio",
-    gender: "female",
-    description:
-      "A warm, clear Indonesian radio announcer in her 30s, smooth and friendly, standard Indonesian.",
-  },
-  {
-    presetKey: "mc-acara",
-    presetId: "preset-mc-acara",
-    defaultName: "MC Acara",
-    gender: "male",
-    description:
-      "A loud, lively Indonesian male master of ceremonies in his 30s, charismatic, fast and energetic, standard Indonesian.",
-  },
-  {
-    presetKey: "tokoh-antagonis",
-    presetId: "preset-tokoh-antagonis",
-    defaultName: "Tokoh Antagonis",
-    gender: "male",
-    description:
-      "A cold, menacing Indonesian man in his 40s, low and slow, quiet intimidation, standard Indonesian.",
-  },
-];
-
-function isPermissionOrQuotaError(msg: string): boolean {
-  const lower = msg.toLowerCase();
-  return (
-    lower.includes("tier 1") ||
-    lower.includes("401") ||
-    lower.includes("403") ||
-    lower.includes("429") ||
-    lower.includes("kuota") ||
-    lower.includes("batas laju") ||
-    lower.includes("permission_denied") ||
-    lower.includes("access_denied") ||
-    lower.includes("kode akses") ||
-    lower.includes("izin") ||
-    lower.includes("gemini_api_key")
-  );
-}
 
 function playVoicePreviewElement(elementId: string) {
   document
@@ -181,6 +107,11 @@ export function ActorBankTab({
   previewLoadingVoice,
   voicePreviewErrors,
   isAnyTtsRunning,
+  isUpgradingPresets,
+  presetUpgradeProgress,
+  presetUpgradeSummary,
+  onUpgradePresets,
+  onClearPresetUpgradeSummary,
   onPreviewVoice,
   onUpdateVoiceNote,
   onSaveActor,
@@ -219,19 +150,9 @@ export function ActorBankTab({
   const designDescriptionRef = useRef(designDescription);
   designDescriptionRef.current = designDescription;
 
-  // Batch Upgrade 7 Preset Roles State
+  // Confirmation panel local state (state progres & ringkasan ada di App)
   const [showPresetUpgradeConfirm, setShowPresetUpgradeConfirm] = useState(false);
-  const [isUpgradingPresets, setIsUpgradingPresets] = useState(false);
-  const [presetUpgradeProgress, setPresetUpgradeProgress] = useState<{
-    current: number;
-    total: number;
-    currentName: string;
-  } | null>(null);
-  const [presetUpgradeSummary, setPresetUpgradeSummary] = useState<{
-    succeeded: string[];
-    failed: Array<{ name: string; reason: string }>;
-    stoppedEarlyReason?: string;
-  } | null>(null);
+  const prevUpgradingRef = useRef(isUpgradingPresets);
 
   // Custom Voices Quota Counter
   const [customVoiceCount, setCustomVoiceCount] = useState<number | null>(null);
@@ -277,10 +198,17 @@ export function ActorBankTab({
     };
   }, []);
 
-  // Refresh custom count when actors length changes (e.g., after deletion)
+  // Refresh custom count when actors length changes (e.g., after deletion) or batch upgrade completes
   useEffect(() => {
     void refreshCustomCount();
   }, [actors.length]);
+
+  useEffect(() => {
+    if (prevUpgradingRef.current && !isUpgradingPresets) {
+      void refreshCustomCount();
+    }
+    prevUpgradingRef.current = isUpgradingPresets;
+  }, [isUpgradingPresets]);
 
   const clearDesignSample = () => {
     if (designSampleUrlRef.current?.startsWith("blob:")) {
@@ -472,6 +400,23 @@ export function ActorBankTab({
         gender,
         languageCode: "id-ID",
       });
+
+      const newActor: ActorProfile = {
+        id: `designed-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: res.displayName || cleanName,
+        baseVoice,
+        age,
+        accent,
+        gender,
+        traits: { ...traits },
+        personalNotes: personalNotes.trim() || cleanDesc,
+        voiceSource: "designed-gemini",
+        clonedVoiceId: res.voiceId,
+        cloneProvider: "Gemini Voice Design",
+        cloneSampleSummary: cleanDesc,
+      };
+      onSaveActor(newActor);
+
       if (!isMountedRef.current) return;
 
       if (res.sampleAudio) {
@@ -495,21 +440,6 @@ export function ActorBankTab({
         });
       }
 
-      const newActor: ActorProfile = {
-        id: `designed-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: res.displayName || cleanName,
-        baseVoice,
-        age,
-        accent,
-        gender,
-        traits: { ...traits },
-        personalNotes: personalNotes.trim() || cleanDesc,
-        voiceSource: "designed-gemini",
-        clonedVoiceId: res.voiceId,
-        cloneProvider: "Gemini Voice Design",
-        cloneSampleSummary: cleanDesc,
-      };
-      onSaveActor(newActor);
       setEditingId(newActor.id);
       setBuilderSavedBanner(
         `Suara kustom "${newActor.name}" berhasil dibuat dari deskripsi dan disimpan ke Bank Aktor.`
@@ -539,86 +469,6 @@ export function ActorBankTab({
     }
     return [{ spec, actor }];
   });
-
-  const handleUpgradePresets = async () => {
-    if (isUpgradingPresets || upgradablePresetTargets.length === 0) return;
-
-    const targets = [...upgradablePresetTargets];
-    setShowPresetUpgradeConfirm(false);
-    setIsUpgradingPresets(true);
-    setPresetUpgradeSummary(null);
-
-    const succeeded: string[] = [];
-    const failed: Array<{ name: string; reason: string }> = [];
-    let stoppedEarlyReason: string | undefined;
-
-    try {
-      for (let i = 0; i < targets.length; i++) {
-        if (!isMountedRef.current) break;
-        const { spec, actor } = targets[i];
-        setPresetUpgradeProgress({
-          current: i + 1,
-          total: targets.length,
-          currentName: actor.name,
-        });
-
-        try {
-          const res = await designVoice({
-            displayName: actor.name,
-            description: spec.description,
-            gender: spec.gender,
-            languageCode: "id-ID",
-          });
-
-          if (!isMountedRef.current) break;
-
-          onSaveActor({
-            ...actor,
-            id: actor.id,
-            presetKey: actor.presetKey ?? spec.presetKey,
-            isPreset: actor.isPreset ?? true,
-            gender: spec.gender,
-            voiceSource: "designed-gemini",
-            clonedVoiceId: res.voiceId,
-            cloneProvider: "Gemini Voice Design",
-            cloneSampleSummary: spec.description,
-          });
-          succeeded.push(actor.name);
-        } catch (err) {
-          const msg =
-            err instanceof Error
-              ? err.message
-              : "Gagal membuat suara desain.";
-          failed.push({ name: actor.name, reason: msg });
-
-          if (isPermissionOrQuotaError(msg)) {
-            stoppedEarlyReason = msg;
-            for (let j = i + 1; j < targets.length; j++) {
-              failed.push({
-                name: targets[j].actor.name,
-                reason: "Dihentikan otomatis (tetap memakai suara bawaan).",
-              });
-            }
-            break;
-          }
-        }
-      }
-
-      if (isMountedRef.current) {
-        setPresetUpgradeSummary({
-          succeeded,
-          failed,
-          stoppedEarlyReason,
-        });
-        void refreshCustomCount();
-      }
-    } finally {
-      if (isMountedRef.current) {
-        setIsUpgradingPresets(false);
-        setPresetUpgradeProgress(null);
-      }
-    }
-  };
 
   const handlePreviewVoice = (voiceIdOrName: string) => {
     if (voicePreviewUrls[voiceIdOrName]) {
@@ -971,7 +821,11 @@ export function ActorBankTab({
               </span>
               <button
                 type="button"
-                disabled={isDesigningVoice || !designDescription.trim()}
+                disabled={
+                  isDesigningVoice ||
+                  isUpgradingPresets ||
+                  !designDescription.trim()
+                }
                 onClick={() => void handleDesignVoice()}
                 className="inline-flex items-center gap-2 min-h-[38px] px-4 py-2 rounded-lg border border-[#E5A93C]/50 bg-[#E5A93C]/15 text-xs font-semibold text-[#FDE68A] hover:bg-[#E5A93C]/25 disabled:opacity-45 whitespace-nowrap transition-colors"
               >
@@ -1022,12 +876,12 @@ export function ActorBankTab({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {upgradablePresetTargets.length > 0 && (
+              {(upgradablePresetTargets.length > 0 || isUpgradingPresets) && (
                 <button
                   type="button"
                   disabled={isUpgradingPresets || isDesigningVoice}
                   onClick={() => {
-                    setPresetUpgradeSummary(null);
+                    onClearPresetUpgradeSummary();
                     setShowPresetUpgradeConfirm((prev) => !prev);
                   }}
                   className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 rounded-lg border border-[#E5A93C]/50 bg-[#E5A93C]/15 text-[11px] font-medium text-[#FDE68A] hover:bg-[#E5A93C]/25 disabled:opacity-45 whitespace-nowrap"
@@ -1071,7 +925,10 @@ export function ActorBankTab({
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleUpgradePresets()}
+                  onClick={() => {
+                    setShowPresetUpgradeConfirm(false);
+                    onUpgradePresets();
+                  }}
                   className="min-h-[32px] px-3.5 py-1 rounded-md bg-[#E5A93C] text-[#0C0D10] text-xs font-semibold hover:bg-[#F0B84E]"
                 >
                   Lanjutkan

@@ -29,6 +29,8 @@ const MAX_RETRY_429 = 2;
 const RATE_LIMIT_MAX_PER_MIN = 40;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const CUSTOM_VOICE_COUNT_TTL_MS = 60_000;
+const ACCESS_FAIL_MAX = 8;
+const ACCESS_FAIL_WINDOW_MS = 10 * 60_000;
 
 const VOICE_ID_REGEX = /^[A-Za-z0-9_\-.:+=\/]{3,8000}$/;
 const DELETE_VOICE_ID_REGEX = /^(?:voices\/)?[A-Za-z0-9_\-.]{3,256}$/;
@@ -39,6 +41,7 @@ const ALLOWED_AGE_SET = new Set<string>(AGE_OPTIONS.map((o) => o.value));
 const ALLOWED_ACCENT_SET = new Set<string>(ACCENT_OPTIONS.map((o) => o.value));
 const ALLOWED_GENDER_SET = new Set<string>(["male", "female", "neutral"]);
 const ipRequestLog = new Map<string, number[]>();
+const accessFailLog = new Map<string, number[]>();
 let customVoiceCountCache: { count: number; expiresAt: number } | null = null;
 
 const __filename = fileURLToPath(import.meta.url);
@@ -81,6 +84,18 @@ function isAccessCodeValid(
   const expectedBuf = Buffer.from(expected, "utf8");
   if (providedBuf.length !== expectedBuf.length) return false;
   return crypto.timingSafeEqual(providedBuf, expectedBuf);
+}
+
+function pruneAccessFailLog(now = Date.now()): void {
+  const windowStart = now - ACCESS_FAIL_WINDOW_MS;
+  for (const [ip, timestamps] of accessFailLog.entries()) {
+    const fresh = timestamps.filter((ts) => ts > windowStart);
+    if (fresh.length === 0) {
+      accessFailLog.delete(ip);
+    } else if (fresh.length !== timestamps.length) {
+      accessFailLog.set(ip, fresh);
+    }
+  }
 }
 
 function checkRateLimit(ip: string): { limited: boolean; retryAfterSec: number } {
@@ -466,6 +481,11 @@ async function startServer() {
   const analysisJsonParser = express.json({ limit: "8mb" });
   const voicesJsonParser = express.json({ limit: "12mb" });
 
+  const accessFailCleanupTimer = setInterval(() => {
+    pruneAccessFailLog();
+  }, ACCESS_FAIL_WINDOW_MS);
+  accessFailCleanupTimer.unref();
+
   app.use("/api", (req: Request, res: Response, next: NextFunction) => {
     if (req.path === "/health") {
       next();
@@ -476,14 +496,45 @@ async function startServer() {
       next();
       return;
     }
+
+    const clientIp = getClientIp(req);
+    const now = Date.now();
+    const windowStart = now - ACCESS_FAIL_WINDOW_MS;
+    const recentFailures = (accessFailLog.get(clientIp) ?? []).filter(
+      (ts) => ts > windowStart
+    );
+
+    if (recentFailures.length >= ACCESS_FAIL_MAX) {
+      accessFailLog.set(clientIp, recentFailures);
+      const oldestFailure = Math.min(...recentFailures);
+      const retryAfterSec = Math.max(
+        1,
+        Math.ceil((oldestFailure + ACCESS_FAIL_WINDOW_MS - now) / 1000)
+      );
+      res.set("Retry-After", String(retryAfterSec));
+      res.status(429).json({
+        code: "RATE_LIMIT",
+        retryAfterSec,
+        error: "Terlalu banyak percobaan kode akses. Coba lagi nanti.",
+      });
+      return;
+    }
+
     const providedCode = req.header("x-access-code");
     if (!isAccessCodeValid(providedCode, expectedCode)) {
+      recentFailures.push(now);
+      accessFailLog.set(clientIp, recentFailures);
+      if (accessFailLog.size > 500) {
+        pruneAccessFailLog(now);
+      }
       res.status(401).json({
         code: "ACCESS_DENIED",
         error: "Kode akses diperlukan.",
       });
       return;
     }
+
+    accessFailLog.delete(clientIp);
     next();
   });
 
