@@ -62,6 +62,88 @@ const DEFAULT_TRAITS: ActorTraits = {
 
 const MAX_CUSTOM_VOICES_QUOTA = 200;
 
+const PRESET_VOICE_DESIGN_SPECS: Array<{
+  presetKey: string;
+  presetId: string;
+  defaultName: string;
+  gender: "male" | "female";
+  description: string;
+}> = [
+  {
+    presetKey: "bapak-warung",
+    presetId: "preset-bapak-warung",
+    defaultName: "Bapak Warung",
+    gender: "male",
+    description:
+      "A friendly middle-aged Javanese-accented Indonesian man in his 50s, warm slightly gravelly voice, relaxed and chatty.",
+  },
+  {
+    presetKey: "ibu-kos",
+    presetId: "preset-ibu-kos",
+    defaultName: "Ibu Kos Cerewet",
+    gender: "female",
+    description:
+      "A sharp-tongued middle-aged Betawi-accented Indonesian woman in her 50s, quick and nagging, very expressive.",
+  },
+  {
+    presetKey: "abang-ojol",
+    presetId: "preset-abang-ojol",
+    defaultName: "Abang Ojol",
+    gender: "male",
+    description:
+      "A cheerful young Betawi-accented Indonesian man in his 20s, casual street slang, energetic and friendly.",
+  },
+  {
+    presetKey: "kakek-bijak",
+    presetId: "preset-kakek-bijak",
+    defaultName: "Kakek Bijak",
+    gender: "male",
+    description:
+      "An elderly Javanese-accented Indonesian grandfather in his 70s, deep gravelly voice, slow, calm and wise.",
+  },
+  {
+    presetKey: "penyiar-radio",
+    presetId: "preset-penyiar-radio",
+    defaultName: "Penyiar Radio",
+    gender: "female",
+    description:
+      "A warm, clear Indonesian radio announcer in her 30s, smooth and friendly, standard Indonesian.",
+  },
+  {
+    presetKey: "mc-acara",
+    presetId: "preset-mc-acara",
+    defaultName: "MC Acara",
+    gender: "male",
+    description:
+      "A loud, lively Indonesian male master of ceremonies in his 30s, charismatic, fast and energetic, standard Indonesian.",
+  },
+  {
+    presetKey: "tokoh-antagonis",
+    presetId: "preset-tokoh-antagonis",
+    defaultName: "Tokoh Antagonis",
+    gender: "male",
+    description:
+      "A cold, menacing Indonesian man in his 40s, low and slow, quiet intimidation, standard Indonesian.",
+  },
+];
+
+function isPermissionOrQuotaError(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes("tier 1") ||
+    lower.includes("401") ||
+    lower.includes("403") ||
+    lower.includes("429") ||
+    lower.includes("kuota") ||
+    lower.includes("batas laju") ||
+    lower.includes("permission_denied") ||
+    lower.includes("access_denied") ||
+    lower.includes("kode akses") ||
+    lower.includes("izin") ||
+    lower.includes("gemini_api_key")
+  );
+}
+
 function playVoicePreviewElement(elementId: string) {
   document
     .querySelectorAll<HTMLAudioElement>("audio[data-voice-preview='true']")
@@ -134,6 +216,22 @@ export function ActorBankTab({
   const [designSampleUrl, setDesignSampleUrl] = useState<string | null>(null);
   const designSampleUrlRef = useRef<string | null>(null);
   designSampleUrlRef.current = designSampleUrl;
+  const designDescriptionRef = useRef(designDescription);
+  designDescriptionRef.current = designDescription;
+
+  // Batch Upgrade 7 Preset Roles State
+  const [showPresetUpgradeConfirm, setShowPresetUpgradeConfirm] = useState(false);
+  const [isUpgradingPresets, setIsUpgradingPresets] = useState(false);
+  const [presetUpgradeProgress, setPresetUpgradeProgress] = useState<{
+    current: number;
+    total: number;
+    currentName: string;
+  } | null>(null);
+  const [presetUpgradeSummary, setPresetUpgradeSummary] = useState<{
+    succeeded: string[];
+    failed: Array<{ name: string; reason: string }>;
+    stoppedEarlyReason?: string;
+  } | null>(null);
 
   // Custom Voices Quota Counter
   const [customVoiceCount, setCustomVoiceCount] = useState<number | null>(null);
@@ -184,11 +282,25 @@ export function ActorBankTab({
     void refreshCustomCount();
   }, [actors.length]);
 
+  const clearDesignSample = () => {
+    if (designSampleUrlRef.current?.startsWith("blob:")) {
+      URL.revokeObjectURL(designSampleUrlRef.current);
+    }
+    setDesignSampleUrl(null);
+  };
+
   useEffect(() => {
     if (!isDesignDescEdited) {
-      setDesignDescription(
-        buildVoiceDesignDescription({ age, accent, traits, gender })
-      );
+      const nextDesc = buildVoiceDesignDescription({
+        age,
+        accent,
+        traits,
+        gender,
+      });
+      if (nextDesc !== designDescriptionRef.current) {
+        clearDesignSample();
+        setDesignDescription(nextDesc);
+      }
     }
   }, [age, accent, traits, gender, isDesignDescEdited]);
 
@@ -341,7 +453,7 @@ export function ActorBankTab({
   };
 
   const handleDesignVoice = async () => {
-    if (isDesigningVoice) return;
+    if (isDesigningVoice || isUpgradingPresets) return;
     const cleanName = name.trim() || "Suara Deskripsi Baru";
     const cleanDesc = designDescription.trim();
     if (!cleanDesc) {
@@ -352,10 +464,6 @@ export function ActorBankTab({
     setIsDesigningVoice(true);
     setDesignError(null);
     setBuilderSavedBanner(null);
-    if (designSampleUrlRef.current?.startsWith("blob:")) {
-      URL.revokeObjectURL(designSampleUrlRef.current);
-      setDesignSampleUrl(null);
-    }
 
     try {
       const res = await designVoice({
@@ -372,6 +480,9 @@ export function ActorBankTab({
           res.sampleMimeType
         );
         const url = createWavBlobUrl(wavBytes);
+        if (designSampleUrlRef.current?.startsWith("blob:")) {
+          URL.revokeObjectURL(designSampleUrlRef.current);
+        }
         setDesignSampleUrl(url);
         requestAnimationFrame(() => {
           const el = document.getElementById(
@@ -399,6 +510,7 @@ export function ActorBankTab({
         cloneSampleSummary: cleanDesc,
       };
       onSaveActor(newActor);
+      setEditingId(newActor.id);
       setBuilderSavedBanner(
         `Suara kustom "${newActor.name}" berhasil dibuat dari deskripsi dan disimpan ke Bank Aktor.`
       );
@@ -414,6 +526,96 @@ export function ActorBankTab({
     } finally {
       if (isMountedRef.current) {
         setIsDesigningVoice(false);
+      }
+    }
+  };
+
+  const upgradablePresetTargets = PRESET_VOICE_DESIGN_SPECS.flatMap((spec) => {
+    const actor = actors.find(
+      (a) => a.presetKey === spec.presetKey || a.id === spec.presetId
+    );
+    if (!actor || (actor.voiceSource && actor.voiceSource !== "gemini")) {
+      return [];
+    }
+    return [{ spec, actor }];
+  });
+
+  const handleUpgradePresets = async () => {
+    if (isUpgradingPresets || upgradablePresetTargets.length === 0) return;
+
+    const targets = [...upgradablePresetTargets];
+    setShowPresetUpgradeConfirm(false);
+    setIsUpgradingPresets(true);
+    setPresetUpgradeSummary(null);
+
+    const succeeded: string[] = [];
+    const failed: Array<{ name: string; reason: string }> = [];
+    let stoppedEarlyReason: string | undefined;
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        if (!isMountedRef.current) break;
+        const { spec, actor } = targets[i];
+        setPresetUpgradeProgress({
+          current: i + 1,
+          total: targets.length,
+          currentName: actor.name,
+        });
+
+        try {
+          const res = await designVoice({
+            displayName: actor.name,
+            description: spec.description,
+            gender: spec.gender,
+            languageCode: "id-ID",
+          });
+
+          if (!isMountedRef.current) break;
+
+          onSaveActor({
+            ...actor,
+            id: actor.id,
+            presetKey: actor.presetKey ?? spec.presetKey,
+            isPreset: actor.isPreset ?? true,
+            gender: spec.gender,
+            voiceSource: "designed-gemini",
+            clonedVoiceId: res.voiceId,
+            cloneProvider: "Gemini Voice Design",
+            cloneSampleSummary: spec.description,
+          });
+          succeeded.push(actor.name);
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : "Gagal membuat suara desain.";
+          failed.push({ name: actor.name, reason: msg });
+
+          if (isPermissionOrQuotaError(msg)) {
+            stoppedEarlyReason = msg;
+            for (let j = i + 1; j < targets.length; j++) {
+              failed.push({
+                name: targets[j].actor.name,
+                reason: "Dihentikan otomatis (tetap memakai suara bawaan).",
+              });
+            }
+            break;
+          }
+        }
+      }
+
+      if (isMountedRef.current) {
+        setPresetUpgradeSummary({
+          succeeded,
+          failed,
+          stoppedEarlyReason,
+        });
+        void refreshCustomCount();
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsUpgradingPresets(false);
+        setPresetUpgradeProgress(null);
       }
     }
   };
@@ -705,10 +907,17 @@ export function ActorBankTab({
                 <button
                   type="button"
                   onClick={() => {
+                    const nextDesc = buildVoiceDesignDescription({
+                      age,
+                      accent,
+                      traits,
+                      gender,
+                    });
+                    if (nextDesc !== designDescription) {
+                      clearDesignSample();
+                    }
                     setIsDesignDescEdited(false);
-                    setDesignDescription(
-                      buildVoiceDesignDescription({ age, accent, traits, gender })
-                    );
+                    setDesignDescription(nextDesc);
                   }}
                   className="text-[11px] text-[#9CA3AF] hover:text-[#E5A93C]"
                 >
@@ -724,8 +933,12 @@ export function ActorBankTab({
               maxLength={500}
               value={designDescription}
               onChange={(e) => {
+                const nextDesc = e.target.value.slice(0, 500);
+                if (nextDesc !== designDescription) {
+                  clearDesignSample();
+                }
                 setIsDesignDescEdited(true);
-                setDesignDescription(e.target.value.slice(0, 500));
+                setDesignDescription(nextDesc);
               }}
               placeholder="A middle-aged Javanese-accented Indonesian man, warm deep voice, measured pace."
               className="w-full rounded-lg border border-white/[0.08] bg-[#0C0D10] px-3 py-2 text-xs text-[#F3F4F6] placeholder-[#6B7280] focus:border-[#E5A93C] focus:outline-none"
@@ -808,24 +1021,103 @@ export function ActorBankTab({
                 Tersimpan otomatis di penyimpanan browser Anda.
               </p>
             </div>
-            {missingPresetsCount > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  const restored = onRestorePresets();
-                  if (restored > 0) {
-                    setBuilderSavedBanner(
-                      `${restored} peran bawaan dipulihkan tanpa menghapus aktor buatan Anda.`
-                    );
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 rounded-lg border border-[#E5A93C]/40 bg-[#E5A93C]/10 text-[11px] font-medium text-[#FDE68A] hover:bg-[#E5A93C]/20 whitespace-nowrap"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>Pulihkan 7 peran bawaan</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {upgradablePresetTargets.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isUpgradingPresets || isDesigningVoice}
+                  onClick={() => {
+                    setPresetUpgradeSummary(null);
+                    setShowPresetUpgradeConfirm((prev) => !prev);
+                  }}
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 rounded-lg border border-[#E5A93C]/50 bg-[#E5A93C]/15 text-[11px] font-medium text-[#FDE68A] hover:bg-[#E5A93C]/25 disabled:opacity-45 whitespace-nowrap"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Ubah 7 peran bawaan jadi suara desain</span>
+                </button>
+              )}
+              {missingPresetsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const restored = onRestorePresets();
+                    if (restored > 0) {
+                      setBuilderSavedBanner(
+                        `${restored} peran bawaan dipulihkan tanpa menghapus aktor buatan Anda.`
+                      );
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 rounded-lg border border-[#E5A93C]/40 bg-[#E5A93C]/10 text-[11px] font-medium text-[#FDE68A] hover:bg-[#E5A93C]/20 whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Pulihkan 7 peran bawaan</span>
+                </button>
+              )}
+            </div>
           </div>
+
+          {showPresetUpgradeConfirm && !isUpgradingPresets && (
+            <div className="rounded-lg border border-[#E5A93C]/40 bg-[#13151A] p-3.5 space-y-2.5">
+              <p className="text-xs text-[#F3F4F6] leading-relaxed">
+                Ini membuat sampai 7 suara kustom di akun Gemini (memakai 7 dari 200 slot, butuh akun berbayar Tier 1)
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPresetUpgradeConfirm(false)}
+                  className="min-h-[32px] px-3 py-1 rounded-md border border-white/[0.12] text-xs font-medium text-[#D1D5DB] hover:bg-white/[0.05]"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleUpgradePresets()}
+                  className="min-h-[32px] px-3.5 py-1 rounded-md bg-[#E5A93C] text-[#0C0D10] text-xs font-semibold hover:bg-[#F0B84E]"
+                >
+                  Lanjutkan
+                </button>
+              </div>
+            </div>
+          )}
+
+          {isUpgradingPresets && presetUpgradeProgress && (
+            <div className="flex items-center gap-2.5 rounded-lg border border-[#E5A93C]/35 bg-[#13151A] px-3 py-2.5 text-xs text-[#FDE68A]">
+              <Loader2 className="w-4 h-4 shrink-0 animate-spin text-[#E5A93C]" />
+              <span className="font-mono tabular-nums font-semibold">
+                {presetUpgradeProgress.current}/{presetUpgradeProgress.total}
+              </span>
+              <span className="truncate">
+                Membuat suara desain untuk {presetUpgradeProgress.currentName}...
+              </span>
+            </div>
+          )}
+
+          {presetUpgradeSummary && (
+            <div className="rounded-lg border border-white/[0.1] bg-[#13151A] p-3 space-y-2 text-xs">
+              {presetUpgradeSummary.succeeded.length > 0 && (
+                <p className="text-emerald-300 leading-relaxed">
+                  Berhasil ({presetUpgradeSummary.succeeded.length}):{" "}
+                  {presetUpgradeSummary.succeeded.join(", ")}.
+                </p>
+              )}
+              {presetUpgradeSummary.failed.length > 0 && (
+                <div className="space-y-1 text-red-300">
+                  <p className="font-medium">
+                    Gagal ({presetUpgradeSummary.failed.length}):{" "}
+                    {presetUpgradeSummary.failed
+                      .map((f) => f.name)
+                      .join(", ")}
+                    .
+                  </p>
+                  {presetUpgradeSummary.stoppedEarlyReason && (
+                    <p className="text-[11px] text-red-200/90">
+                      {presetUpgradeSummary.stoppedEarlyReason}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="space-y-2.5 max-h-[640px] overflow-y-auto pr-1">
             {actors.map((actor) => {

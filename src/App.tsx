@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ActorBankTab } from "./components/ActorBankTab";
 import { ResultsTab } from "./components/ResultsTab";
 import { ScriptEditorTab } from "./components/ScriptEditorTab";
@@ -14,6 +14,7 @@ import {
   SAMPLE_DIALOGUE_SCRIPT,
   SCENE_PRESETS,
 } from "./data/presets";
+import { registerAccessCodePromptHandler } from "./services/apiClient";
 import {
   TtsApiError,
   clearChunkCacheForLine,
@@ -372,6 +373,14 @@ export default function App() {
     error: string | null;
   } | null>(null);
 
+  // Access Code Modal state
+  const [accessCodePromptOpen, setAccessCodePromptOpen] = useState(false);
+  const [accessCodeDraft, setAccessCodeDraft] = useState("");
+  const [accessCodeError, setAccessCodeError] = useState<string | null>(null);
+  const accessCodeResolverRef = useRef<((code: string | null) => void) | null>(
+    null
+  );
+
   // Generation & Mixing state
   const [isGeneratingAll, setIsGeneratingAll] = useState(false);
   const [generationProgress, setGenerationProgress] = useState("");
@@ -414,6 +423,24 @@ export default function App() {
     audioUrlToRevoke?: string;
     timerId: ReturnType<typeof setTimeout>;
   } | null>(null);
+
+  useLayoutEffect(() => {
+    registerAccessCodePromptHandler(() => {
+      return new Promise<string | null>((resolve) => {
+        accessCodeResolverRef.current = resolve;
+        setAccessCodeDraft("");
+        setAccessCodeError(null);
+        setAccessCodePromptOpen(true);
+      });
+    });
+    return () => {
+      registerAccessCodePromptHandler(null);
+      if (accessCodeResolverRef.current) {
+        accessCodeResolverRef.current(null);
+        accessCodeResolverRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -1483,6 +1510,95 @@ export default function App() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {accessCodePromptOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="access-code-modal-title"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const clean = accessCodeDraft.trim();
+              if (!clean) {
+                setAccessCodeError("Masukkan kode akses terlebih dahulu.");
+                return;
+              }
+              setAccessCodePromptOpen(false);
+              setAccessCodeDraft("");
+              setAccessCodeError(null);
+              const resolve = accessCodeResolverRef.current;
+              accessCodeResolverRef.current = null;
+              resolve?.(clean);
+            }}
+            className="w-full max-w-sm rounded-xl border border-white/[0.1] bg-[#191C23] p-5 space-y-4 shadow-xl"
+          >
+            <div>
+              <h3
+                id="access-code-modal-title"
+                className="font-display text-base font-semibold text-[#F3F4F6]"
+              >
+                Kode Akses Diperlukan
+              </h3>
+              <p className="text-xs text-[#9CA3AF] mt-1 leading-relaxed">
+                Server meminta kode akses untuk memanggil layanan suara. Kode disimpan hanya selama sesi tab ini.
+              </p>
+            </div>
+
+            <div>
+              <label
+                htmlFor="app-access-code-input"
+                className="block text-xs font-medium text-[#D1D5DB] mb-1.5"
+              >
+                Kode Akses
+              </label>
+              <input
+                id="app-access-code-input"
+                type="password"
+                autoFocus
+                value={accessCodeDraft}
+                onChange={(e) => {
+                  setAccessCodeDraft(e.target.value);
+                  setAccessCodeError(null);
+                }}
+                placeholder="Masukkan kode akses..."
+                className="w-full min-h-[40px] rounded-lg border border-white/[0.1] bg-[#0C0D10] px-3 py-2 text-sm text-[#F3F4F6] focus:border-[#E5A93C] focus:outline-none"
+              />
+            </div>
+
+            {accessCodeError && (
+              <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                {accessCodeError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setAccessCodePromptOpen(false);
+                  setAccessCodeDraft("");
+                  setAccessCodeError(null);
+                  const resolve = accessCodeResolverRef.current;
+                  accessCodeResolverRef.current = null;
+                  resolve?.(null);
+                }}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-white/[0.12] text-xs font-medium text-[#E5E7EB] hover:bg-white/[0.05]"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="min-h-[38px] px-4 py-1.5 rounded-lg bg-[#E5A93C] text-[#0C0D10] text-xs font-semibold hover:bg-[#F0B84E]"
+              >
+                Lanjutkan
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

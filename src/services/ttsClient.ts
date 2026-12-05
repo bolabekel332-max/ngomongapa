@@ -5,6 +5,7 @@ import {
   createWavBlobUrl,
   estimateWavDurationSec,
 } from "../utils/audioEngine";
+import { apiFetch } from "./apiClient";
 import {
   buildDirectorPromptParts,
   resolveSynthesisVoice,
@@ -62,11 +63,12 @@ function setChunkMemoryCache(key: string, value: CachedChunkAudio): void {
 }
 
 function hashChunkKey(
+  model: string,
   voice: string,
   styleText: string,
   transcript: string
 ): string {
-  const raw = `${voice}::${styleText}::${transcript}`;
+  const raw = `${model}::${voice}::${styleText}::${transcript}`;
   let hash = 2166136261;
   for (let i = 0; i < raw.length; i++) {
     hash ^= raw.charCodeAt(i);
@@ -82,7 +84,7 @@ async function callServerTts(params: {
   signal?: AbortSignal;
 }): Promise<CachedChunkAudio> {
   const cleanStyle = params.style?.trim() || "";
-  const response = await fetch("/api/tts", {
+  const response = await apiFetch("/api/tts", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -164,7 +166,12 @@ export async function generateDialogueLineAudio(
     }
     onChunkProgress?.(i + 1, chunks.length);
     const chunkText = chunks[i];
-    const cacheKey = hashChunkKey(voice, styleText, chunkText);
+    const cacheKey = hashChunkKey(
+      PRIMARY_TTS_MODEL,
+      voice,
+      styleText,
+      chunkText
+    );
     const cached = chunkMemoryCache.get(cacheKey);
     if (cached) {
       chunkResults.push(cached);
@@ -177,7 +184,9 @@ export async function generateDialogueLineAudio(
       voice,
       signal,
     });
-    setChunkMemoryCache(cacheKey, res);
+    if (res.model === PRIMARY_TTS_MODEL) {
+      setChunkMemoryCache(cacheKey, res);
+    }
     chunkResults.push(res);
   }
 
@@ -215,7 +224,12 @@ export function clearChunkCacheForLine(
   const voice = resolveSynthesisVoice(actor);
   const chunks = splitScriptForLimits(translatedScript);
   for (const chunkText of chunks) {
-    const cacheKey = hashChunkKey(voice, styleText, chunkText);
+    const cacheKey = hashChunkKey(
+      PRIMARY_TTS_MODEL,
+      voice,
+      styleText,
+      chunkText
+    );
     chunkMemoryCache.delete(cacheKey);
   }
 }

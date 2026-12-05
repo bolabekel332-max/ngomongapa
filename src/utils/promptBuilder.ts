@@ -169,7 +169,7 @@ const LEGACY_ENGLISH_BRACKET_TAGS: Array<[RegExp, string]> = [
   [/\[\s*whispers?\s*\]/gi, "<whispers>"],
   [/\[\s*whispering\s*\]/gi, "<whispers>"],
   [/\[\s*shouting\s*\]/gi, "<shout>"],
-  [/\[\s*clears\s+throat\s*\]/gi, "<cough>"],
+  [/\[\s*clears\s+throat\s*\]/gi, "<throat-clearing>"],
   [/\[\s*short\s+pause\s*\]/gi, "<short pause>"],
   [/\[\s*long\s+pause\s*\]/gi, "<long pause>"],
 ];
@@ -225,17 +225,26 @@ export function buildEmotionStylePhrase(
   return adverb ? `${adverb} ${found.styleEn}` : found.styleEn;
 }
 
-function clampStyleLength(raw: string): string {
-  const singleLine = raw.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
-  if (singleLine.length <= MAX_STYLE_CHARS) return singleLine;
-  const sliced = singleLine.slice(0, MAX_STYLE_CHARS);
+function normalizeStyleWhitespace(raw: string): string {
+  return raw.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function truncateAtBoundary(text: string, maxLen: number): string {
+  const clean = normalizeStyleWhitespace(text);
+  if (maxLen <= 0 || !clean) return "";
+  if (clean.length <= maxLen) return clean;
+  const sliced = clean.slice(0, maxLen).replace(/[\s,]+$/, "");
+  if (!sliced) return "";
   const lastComma = sliced.lastIndexOf(",");
-  if (lastComma > 120) {
+  if (lastComma > 0 && lastComma >= Math.floor(maxLen * 0.5)) {
     return sliced.slice(0, lastComma).trim();
   }
   const lastSpace = sliced.lastIndexOf(" ");
-  if (lastSpace > 140) {
-    return sliced.slice(0, lastSpace).trim();
+  if (lastSpace > 0) {
+    return sliced.slice(0, lastSpace).replace(/[\s,]+$/, "").trim();
+  }
+  if (clean.includes(" ")) {
+    return "";
   }
   return sliced.trim();
 }
@@ -249,29 +258,55 @@ export function buildDirectorPromptParts(
   styleText: string;
 } {
   const scenePreset = getScenePresetById(line.sceneId);
-  const sceneStyle = (line.customStyleText || scenePreset.styleEn).trim();
+  const sceneStyle = normalizeStyleWhitespace(
+    line.customStyleText || scenePreset.styleEn
+  );
   const emotionStyle = buildEmotionStylePhrase(
     line.emotion,
     line.emotionIntensity
   );
 
-  const styleParts: string[] = [];
-  if (sceneStyle) styleParts.push(sceneStyle);
-  if (emotionStyle) styleParts.push(emotionStyle);
+  const mandatoryParts: string[] = [];
+  if (emotionStyle) mandatoryParts.push(emotionStyle);
 
   if (actor.traits.pace <= 30) {
-    styleParts.push("speaking rapidly");
+    mandatoryParts.push("speaking rapidly");
   } else if (actor.traits.pace >= 70) {
-    styleParts.push("speaking slowly");
+    mandatoryParts.push("speaking slowly");
   }
 
   if (actor.traits.emotionRange <= 30) {
-    styleParts.push("restrained delivery");
+    mandatoryParts.push("restrained delivery");
   } else if (actor.traits.emotionRange >= 70) {
-    styleParts.push("expressive");
+    mandatoryParts.push("expressive");
   }
 
-  const styleText = clampStyleLength(styleParts.join(", "));
+  const mandatoryText = normalizeStyleWhitespace(mandatoryParts.join(", "));
+
+  let styleText = "";
+  if (!sceneStyle) {
+    styleText =
+      mandatoryText.length <= MAX_STYLE_CHARS
+        ? mandatoryText
+        : truncateAtBoundary(mandatoryText, MAX_STYLE_CHARS);
+  } else if (!mandatoryText) {
+    styleText = truncateAtBoundary(sceneStyle, MAX_STYLE_CHARS);
+  } else {
+    const remainingBudget = MAX_STYLE_CHARS - mandatoryText.length - 2;
+    if (remainingBudget <= 0) {
+      styleText =
+        mandatoryText.length <= MAX_STYLE_CHARS
+          ? mandatoryText
+          : truncateAtBoundary(mandatoryText, MAX_STYLE_CHARS);
+    } else if (sceneStyle.length <= remainingBudget) {
+      styleText = `${sceneStyle}, ${mandatoryText}`;
+    } else {
+      const trimmedScene = truncateAtBoundary(sceneStyle, remainingBudget);
+      styleText = trimmedScene
+        ? `${trimmedScene}, ${mandatoryText}`
+        : mandatoryText;
+    }
+  }
 
   const rawLineText = overrideScriptText ?? line.rawText;
   const withoutSpeakerPrefix = stripSpeakerPrefix(rawLineText, line.speakerName);

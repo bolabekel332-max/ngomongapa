@@ -227,6 +227,15 @@ export function VoiceCloneTab({
     };
   }, [onPreviewRunningChange]);
 
+  useEffect(() => {
+    if (replicatedActor && !actors.some((a) => a.id === replicatedActor.id)) {
+      setReplicatedActor(null);
+      revokeBlobUrl(repPreviewUrlRef.current);
+      setRepPreviewUrl(null);
+      setRepPreviewError(null);
+    }
+  }, [actors, replicatedActor]);
+
   const setPreparedRefAudio = (next: PreparedWavAudio | null) => {
     revokeBlobUrl(refPreviewUrlRef.current);
     setRefAudio(next);
@@ -511,6 +520,10 @@ export function VoiceCloneTab({
 
       onSaveActor(newActor);
       setReplicatedActor(newActor);
+      setRepActorName("");
+      setPreparedRefAudio(null);
+      setPreparedConsentAudio(null);
+      setRepConsentChecked(false);
     } catch (err) {
       if (isMountedRef.current) {
         setReplicateError(

@@ -2,6 +2,7 @@ import "dotenv/config";
 import express from "express";
 import type { NextFunction, Request, Response } from "express";
 import path from "path";
+import crypto from "crypto";
 import { fileURLToPath } from "url";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { ACCENT_OPTIONS, AGE_OPTIONS, GEMINI_VOICES } from "./src/data/presets";
@@ -27,6 +28,7 @@ const MAX_REPLICATE_DECODED_BYTES = 3 * 1024 * 1024; // 3 MB per berkas WAV
 const MAX_RETRY_429 = 2;
 const RATE_LIMIT_MAX_PER_MIN = 40;
 const RATE_LIMIT_WINDOW_MS = 60_000;
+const CUSTOM_VOICE_COUNT_TTL_MS = 60_000;
 
 const VOICE_ID_REGEX = /^[A-Za-z0-9_\-.:+=\/]{3,8000}$/;
 const DELETE_VOICE_ID_REGEX = /^(?:voices\/)?[A-Za-z0-9_\-.]{3,256}$/;
@@ -37,6 +39,7 @@ const ALLOWED_AGE_SET = new Set<string>(AGE_OPTIONS.map((o) => o.value));
 const ALLOWED_ACCENT_SET = new Set<string>(ACCENT_OPTIONS.map((o) => o.value));
 const ALLOWED_GENDER_SET = new Set<string>(["male", "female", "neutral"]);
 const ipRequestLog = new Map<string, number[]>();
+let customVoiceCountCache: { count: number; expiresAt: number } | null = null;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -67,6 +70,17 @@ function sleep(ms: number): Promise<void> {
 
 function getClientIp(req: Request): string {
   return req.ip || req.socket.remoteAddress || "unknown";
+}
+
+function isAccessCodeValid(
+  provided: string | undefined,
+  expected: string
+): boolean {
+  if (typeof provided !== "string") return false;
+  const providedBuf = Buffer.from(provided.trim(), "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (providedBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(providedBuf, expectedBuf);
 }
 
 function checkRateLimit(ip: string): { limited: boolean; retryAfterSec: number } {
@@ -452,6 +466,27 @@ async function startServer() {
   const analysisJsonParser = express.json({ limit: "8mb" });
   const voicesJsonParser = express.json({ limit: "12mb" });
 
+  app.use("/api", (req: Request, res: Response, next: NextFunction) => {
+    if (req.path === "/health") {
+      next();
+      return;
+    }
+    const expectedCode = process.env.APP_ACCESS_CODE?.trim() ?? "";
+    if (!expectedCode) {
+      next();
+      return;
+    }
+    const providedCode = req.header("x-access-code");
+    if (!isAccessCodeValid(providedCode, expectedCode)) {
+      res.status(401).json({
+        code: "ACCESS_DENIED",
+        error: "Kode akses diperlukan.",
+      });
+      return;
+    }
+    next();
+  });
+
   app.get("/api/health", (_req: Request, res: Response) => {
     res.json({
       ok: true,
@@ -748,6 +783,7 @@ async function startServer() {
           throw new Error("EMPTY_REPLICATED_VOICE_ID");
         }
 
+        customVoiceCountCache = null;
         res.json({
           voiceId,
           displayName: created.display_name || displayName,
@@ -833,6 +869,7 @@ async function startServer() {
           throw new Error("EMPTY_DESIGNED_VOICE_ID");
         }
 
+        customVoiceCountCache = null;
         res.json({
           voiceId,
           displayName: created.display_name || displayName,
@@ -849,7 +886,19 @@ async function startServer() {
     }
   );
 
-  app.get("/api/voices/custom-count", async (_req: Request, res: Response) => {
+  app.get("/api/voices/custom-count", async (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
+    const rateLimit = checkRateLimit(clientIp);
+    if (rateLimit.limited) {
+      sendRateLimitResponse(res, rateLimit.retryAfterSec);
+      return;
+    }
+
+    if (customVoiceCountCache && Date.now() < customVoiceCountCache.expiresAt) {
+      res.json({ count: customVoiceCountCache.count });
+      return;
+    }
+
     try {
       const ai = getAiClient("v1beta");
       let count = 0;
@@ -865,6 +914,10 @@ async function startServer() {
         if (!listRes.next_page_token) break;
         pageToken = listRes.next_page_token;
       }
+      customVoiceCountCache = {
+        count,
+        expiresAt: Date.now() + CUSTOM_VOICE_COUNT_TTL_MS,
+      };
       res.json({ count });
     } catch (err) {
       const formatted = formatIndonesianError(err, "voices");
@@ -876,6 +929,13 @@ async function startServer() {
   });
 
   app.get("/api/voices/library", async (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
+    const rateLimit = checkRateLimit(clientIp);
+    if (rateLimit.limited) {
+      sendRateLimitResponse(res, rateLimit.retryAfterSec);
+      return;
+    }
+
     try {
       const search =
         typeof req.query.search === "string"
@@ -904,8 +964,8 @@ async function startServer() {
 
       const voices = (listRes.voices ?? [])
         .map((v) => ({
-          id: v.id || v.key || v.display_name || "",
-          displayName: v.display_name || v.id || "Suara",
+          id: v.id || v.key || "",
+          displayName: v.display_name || v.id || v.key || "Suara",
           description: v.description || undefined,
           gender: v.gender || undefined,
           accent: v.accent || undefined,
@@ -927,6 +987,13 @@ async function startServer() {
   });
 
   app.delete("/api/voices/:id", async (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
+    const rateLimit = checkRateLimit(clientIp);
+    if (rateLimit.limited) {
+      sendRateLimitResponse(res, rateLimit.retryAfterSec);
+      return;
+    }
+
     try {
       const rawId = typeof req.params.id === "string" ? req.params.id.trim() : "";
       if (!rawId || !DELETE_VOICE_ID_REGEX.test(rawId)) {
@@ -936,6 +1003,7 @@ async function startServer() {
       const cleanId = rawId.replace(/^voices\//, "");
       const ai = getAiClient("v1beta");
       await ai.voices.delete(cleanId, { api_version: "v1beta" });
+      customVoiceCountCache = null;
       res.json({ ok: true, deletedId: cleanId });
     } catch (err) {
       const formatted = formatIndonesianError(err, "voices");

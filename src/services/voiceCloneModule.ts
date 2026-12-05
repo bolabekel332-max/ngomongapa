@@ -8,6 +8,7 @@ import type {
   VoiceCloneResult,
   VoiceLibraryItem,
 } from "../types/studio";
+import { apiFetch } from "./apiClient";
 
 export const MAX_CLONE_SAMPLE_BYTES = 4.5 * 1024 * 1024;
 export const MAX_REPLICATE_WAV_BYTES = 3 * 1024 * 1024;
@@ -76,7 +77,7 @@ export async function replicateVoice(params: {
   sourceAudioBase64: string;
   consentAudioBase64: string;
 }): Promise<{ voiceId: string; displayName: string; model: string }> {
-  const response = await fetch("/api/voices/replicate", {
+  const response = await apiFetch("/api/voices/replicate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
@@ -108,7 +109,7 @@ export async function designVoice(params: {
   sampleAudio: string | null;
   sampleMimeType: string;
 }> {
-  const response = await fetch("/api/voices/design", {
+  const response = await apiFetch("/api/voices/design", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
@@ -132,7 +133,7 @@ export async function designVoice(params: {
 }
 
 export async function fetchCustomVoiceCount(): Promise<number> {
-  const response = await fetch("/api/voices/custom-count");
+  const response = await apiFetch("/api/voices/custom-count");
   const data = await parseJsonOrThrow<{ count?: number }>(
     response,
     "Gagal memeriksa jumlah suara kustom"
@@ -151,7 +152,7 @@ export async function fetchVoiceLibrary(params?: {
   if (params?.pageToken?.trim()) qs.set("page_token", params.pageToken.trim());
 
   const queryStr = qs.toString();
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/voices/library${queryStr ? `?${queryStr}` : ""}`
   );
   const data = await parseJsonOrThrow<{
@@ -168,7 +169,7 @@ export async function fetchVoiceLibrary(params?: {
 export async function deleteGoogleVoice(voiceId: string): Promise<void> {
   const cleanId = voiceId.replace(/^voices\//, "").trim();
   if (!cleanId) return;
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/voices/${encodeURIComponent(cleanId)}`,
     { method: "DELETE" }
   );
@@ -217,7 +218,7 @@ class GeminiVoiceProfileCloneProvider implements VoiceCloneProvider {
     const mimeType =
       request.mimeType || request.sampleBlob.type || "audio/webm";
 
-    const response = await fetch("/api/voice-clone/analyze", {
+    const response = await apiFetch("/api/voice-clone/analyze", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
