@@ -436,6 +436,7 @@ export default function App() {
   actorsRef.current = actors;
 
   const isUpgradingPresetsRef = useRef(false);
+  const stopUpgradeRef = useRef(false);
 
   const linesRef = useRef(lines);
   linesRef.current = lines;
@@ -457,11 +458,13 @@ export default function App() {
   } | null>(null);
 
   useLayoutEffect(() => {
-    registerAccessCodePromptHandler(() => {
+    registerAccessCodePromptHandler(({ rejected }) => {
       return new Promise<string | null>((resolve) => {
         accessCodeResolverRef.current = resolve;
         setAccessCodeDraft("");
-        setAccessCodeError(null);
+        setAccessCodeError(
+          rejected ? "Kode akses salah, coba lagi." : null
+        );
         setAccessCodePromptOpen(true);
       });
     });
@@ -1008,6 +1011,10 @@ export default function App() {
     return missing.length;
   };
 
+  const handleStopUpgradePresets = () => {
+    stopUpgradeRef.current = true;
+  };
+
   const handleUpgradePresets = async () => {
     if (isUpgradingPresetsRef.current) return;
 
@@ -1024,6 +1031,7 @@ export default function App() {
 
     if (targets.length === 0) return;
 
+    stopUpgradeRef.current = false;
     isUpgradingPresetsRef.current = true;
     setIsUpgradingPresets(true);
     setPresetUpgradeSummary(null);
@@ -1031,9 +1039,14 @@ export default function App() {
     const succeeded: string[] = [];
     const failed: Array<{ name: string; reason: string }> = [];
     let stoppedEarlyReason: string | undefined;
+    let stoppedByUser = false;
 
     try {
       for (let i = 0; i < targets.length; i++) {
+        if (stopUpgradeRef.current) {
+          stoppedByUser = true;
+          break;
+        }
         const { spec, actor } = targets[i];
         setPresetUpgradeProgress({
           current: i + 1,
@@ -1085,8 +1098,10 @@ export default function App() {
         succeeded,
         failed,
         stoppedEarlyReason,
+        ...(stoppedByUser ? { stoppedByUser: true } : {}),
       });
     } finally {
+      stopUpgradeRef.current = false;
       isUpgradingPresetsRef.current = false;
       setIsUpgradingPresets(false);
       setPresetUpgradeProgress(null);
@@ -1530,6 +1545,7 @@ export default function App() {
             presetUpgradeProgress={presetUpgradeProgress}
             presetUpgradeSummary={presetUpgradeSummary}
             onUpgradePresets={() => void handleUpgradePresets()}
+            onStopUpgradePresets={handleStopUpgradePresets}
             onClearPresetUpgradeSummary={() => setPresetUpgradeSummary(null)}
             onPreviewVoice={handlePreviewVoice}
             onUpdateVoiceNote={(voiceName, note) =>

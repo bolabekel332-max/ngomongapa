@@ -159,5 +159,6 @@ export interface PresetUpgradeSummary {
   succeeded: string[];
   failed: Array<{ name: string; reason: string }>;
   stoppedEarlyReason?: string;
+  stoppedByUser?: boolean;
 }
 

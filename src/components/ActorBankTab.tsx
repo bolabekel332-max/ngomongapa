@@ -52,6 +52,7 @@ interface ActorBankTabProps {
   presetUpgradeProgress: PresetUpgradeProgress | null;
   presetUpgradeSummary: PresetUpgradeSummary | null;
   onUpgradePresets: () => void;
+  onStopUpgradePresets: () => void;
   onClearPresetUpgradeSummary: () => void;
   onPreviewVoice: (voiceName: string) => void;
   onUpdateVoiceNote: (voiceName: string, note: string) => void;
@@ -111,6 +112,7 @@ export function ActorBankTab({
   presetUpgradeProgress,
   presetUpgradeSummary,
   onUpgradePresets,
+  onStopUpgradePresets,
   onClearPresetUpgradeSummary,
   onPreviewVoice,
   onUpdateVoiceNote,
@@ -150,8 +152,9 @@ export function ActorBankTab({
   const designDescriptionRef = useRef(designDescription);
   designDescriptionRef.current = designDescription;
 
-  // Confirmation panel local state (state progres & ringkasan ada di App)
+  // Confirmation panel & stop click local state (state progres & ringkasan ada di App)
   const [showPresetUpgradeConfirm, setShowPresetUpgradeConfirm] = useState(false);
+  const [stopRequested, setStopRequested] = useState(false);
   const prevUpgradingRef = useRef(isUpgradingPresets);
 
   // Custom Voices Quota Counter
@@ -205,6 +208,7 @@ export function ActorBankTab({
 
   useEffect(() => {
     if (prevUpgradingRef.current && !isUpgradingPresets) {
+      setStopRequested(false);
       void refreshCustomCount();
     }
     prevUpgradingRef.current = isUpgradingPresets;
@@ -938,19 +942,37 @@ export function ActorBankTab({
           )}
 
           {isUpgradingPresets && presetUpgradeProgress && (
-            <div className="flex items-center gap-2.5 rounded-lg border border-[#E5A93C]/35 bg-[#13151A] px-3 py-2.5 text-xs text-[#FDE68A]">
-              <Loader2 className="w-4 h-4 shrink-0 animate-spin text-[#E5A93C]" />
-              <span className="font-mono tabular-nums font-semibold">
-                {presetUpgradeProgress.current}/{presetUpgradeProgress.total}
-              </span>
-              <span className="truncate">
-                Membuat suara desain untuk {presetUpgradeProgress.currentName}...
-              </span>
+            <div className="flex items-center justify-between gap-2.5 rounded-lg border border-[#E5A93C]/35 bg-[#13151A] px-3 py-2 text-xs text-[#FDE68A]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Loader2 className="w-4 h-4 shrink-0 animate-spin text-[#E5A93C]" />
+                <span className="font-mono tabular-nums font-semibold shrink-0">
+                  {presetUpgradeProgress.current}/{presetUpgradeProgress.total}
+                </span>
+                <span className="truncate">
+                  Membuat suara desain untuk {presetUpgradeProgress.currentName}...
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={stopRequested}
+                onClick={() => {
+                  setStopRequested(true);
+                  onStopUpgradePresets();
+                }}
+                className="shrink-0 min-h-[28px] px-2.5 py-1 rounded-md border border-red-400/40 bg-red-500/15 text-[11px] font-semibold text-red-200 hover:bg-red-500/25 disabled:opacity-50 whitespace-nowrap"
+              >
+                {stopRequested ? "Menghentikan..." : "Hentikan"}
+              </button>
             </div>
           )}
 
           {presetUpgradeSummary && (
             <div className="rounded-lg border border-white/[0.1] bg-[#13151A] p-3 space-y-2 text-xs">
+              {presetUpgradeSummary.stoppedByUser && (
+                <p className="text-amber-300 font-medium">
+                  Dihentikan oleh pengguna
+                </p>
+              )}
               {presetUpgradeSummary.succeeded.length > 0 && (
                 <p className="text-emerald-300 leading-relaxed">
                   Berhasil ({presetUpgradeSummary.succeeded.length}):{" "}

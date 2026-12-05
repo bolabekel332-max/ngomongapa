@@ -1,6 +1,8 @@
 export const ACCESS_CODE_STORAGE_KEY = "rss_access_code_v1";
 
-type AccessCodePromptHandler = () => Promise<string | null>;
+type AccessCodePromptHandler = (options: {
+  rejected: boolean;
+}) => Promise<string | null>;
 
 let promptHandler: AccessCodePromptHandler | null = null;
 let pendingPromptPromise: Promise<string | null> | null = null;
@@ -40,10 +42,12 @@ export function registerAccessCodePromptHandler(
   promptHandler = handler;
 }
 
-async function requestAccessCodeOnce(): Promise<string | null> {
+async function requestAccessCodeOnce(options: {
+  rejected: boolean;
+}): Promise<string | null> {
   if (!promptHandler) return null;
   if (!pendingPromptPromise) {
-    pendingPromptPromise = promptHandler().finally(() => {
+    pendingPromptPromise = promptHandler(options).finally(() => {
       pendingPromptPromise = null;
     });
   }
@@ -54,7 +58,8 @@ export async function apiFetch(
   input: RequestInfo | URL,
   init?: RequestInit
 ): Promise<Response> {
-  const maxAttempts = 4;
+  const maxAttempts = 10;
+  let enteredInThisCall = false;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (init?.signal?.aborted) {
@@ -71,7 +76,7 @@ export async function apiFetch(
 
     const response = await fetch(input, { ...init, headers });
 
-    if (response.status !== 401) {
+    if (response.status !== 401 || attempt === maxAttempts - 1) {
       return response;
     }
 
@@ -95,7 +100,9 @@ export async function apiFetch(
     }
 
     clearStoredAccessCode();
-    const entered = await requestAccessCodeOnce();
+    const entered = await requestAccessCodeOnce({
+      rejected: enteredInThisCall,
+    });
     if (init?.signal?.aborted) {
       throw new DOMException("Aborted", "AbortError");
     }
@@ -104,12 +111,8 @@ export async function apiFetch(
       return response;
     }
     setStoredAccessCode(cleanEntered);
+    enteredInThisCall = true;
   }
 
-  const finalHeaders = new Headers(init?.headers);
-  const finalCode = getStoredAccessCode();
-  if (finalCode) {
-    finalHeaders.set("x-access-code", finalCode);
-  }
-  return fetch(input, { ...init, headers: finalHeaders });
+  return fetch(input, init);
 }

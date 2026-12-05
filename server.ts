@@ -521,11 +521,15 @@ async function startServer() {
     }
 
     const providedCode = req.header("x-access-code");
+    const hasProvidedCode =
+      typeof providedCode === "string" && providedCode.trim().length > 0;
     if (!isAccessCodeValid(providedCode, expectedCode)) {
-      recentFailures.push(now);
-      accessFailLog.set(clientIp, recentFailures);
-      if (accessFailLog.size > 500) {
-        pruneAccessFailLog(now);
+      if (hasProvidedCode) {
+        recentFailures.push(now);
+        accessFailLog.set(clientIp, recentFailures);
+        if (accessFailLog.size > 500) {
+          pruneAccessFailLog(now);
+        }
       }
       res.status(401).json({
         code: "ACCESS_DENIED",
