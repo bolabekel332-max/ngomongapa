@@ -15,9 +15,11 @@ import { generateDiagnosticTestAudio } from "../services/ttsClient";
 import type { ActorProfile, DialogueLine, MixedResult } from "../types/studio";
 import { triggerWavDownload } from "../utils/audioEngine";
 import { isLineStale } from "../utils/promptBuilder";
+import { AutoDiagnosticsSection } from "./AutoDiagnosticsSection";
 
 interface ResultsTabProps {
   lines: DialogueLine[];
+  actors: ActorProfile[];
   resolveActorForLine: (speakerName: string) => ActorProfile;
   mixedResult: MixedResult | null;
   isMixing: boolean;
@@ -46,6 +48,7 @@ interface DiagnosticResult {
 
 export function ResultsTab({
   lines,
+  actors,
   resolveActorForLine,
   mixedResult,
   isMixing,
@@ -340,6 +343,9 @@ export function ResultsTab({
           </div>
         )}
       </section>
+
+      {/* Tes Otomatis Kualitas Suara */}
+      <AutoDiagnosticsSection actors={actors} />
 
       {/* Daftar Audio & Unduh WAV Per Baris (hanya yang siap & tidak usang) */}
       {readyEntries.length > 0 && (

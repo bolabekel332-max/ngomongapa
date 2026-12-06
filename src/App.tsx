@@ -1561,6 +1561,7 @@ export default function App() {
         {activeTab === "results" && (
           <ResultsTab
             lines={lines}
+            actors={actors}
             resolveActorForLine={resolveActorForLine}
             mixedResult={mixedResult}
             isMixing={isMixing}

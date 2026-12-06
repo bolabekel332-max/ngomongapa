@@ -330,3 +330,29 @@ export async function generateDiagnosticTestAudio(params: {
     model: res.model,
   };
 }
+
+export async function generateDiagnosticWavAudio(params: {
+  style?: string;
+  transcript: string;
+  voice: string;
+  signal?: AbortSignal;
+}): Promise<{
+  wavBytes: Uint8Array;
+  audioUrl: string;
+  mimeType: string;
+  sampleRate: number;
+  durationSec: number;
+  model: string;
+}> {
+  const res = await callServerTts(params);
+  const audioUrl = createWavBlobUrl(res.wavBytes);
+  const durationSec = estimateWavDurationSec(res.wavBytes);
+  return {
+    wavBytes: res.wavBytes,
+    audioUrl,
+    mimeType: res.mimeType,
+    sampleRate: res.sampleRate,
+    durationSec,
+    model: res.model,
+  };
+}

@@ -162,3 +162,52 @@ export interface PresetUpgradeSummary {
   stoppedByUser?: boolean;
 }
 
+export type DiagnosticEvalKind = "style" | "tag" | "voice";
+
+export interface StyleEvaluationResult {
+  transcript: string;
+  isWhispering: boolean;
+  speechPace: "lambat" | "normal" | "cepat";
+  spokenInstructionWords: string;
+  notes: string;
+  evaluationModel?: string;
+}
+
+export interface TagEvaluationResult {
+  transcript: string;
+  tagSpokenAloud: boolean;
+  soundEventHeard: boolean;
+  notes: string;
+  evaluationModel?: string;
+}
+
+export interface VoiceEvaluationResult {
+  perceivedGender: "pria" | "wanita" | "tidak jelas";
+  perceivedAgeRange: string;
+  perceivedAccent: string;
+  matchScore: number;
+  notes: string;
+  evaluationModel?: string;
+}
+
+export interface AutoDiagnosticAudioClip {
+  label: string;
+  audioUrl: string;
+  durationSec: number;
+  model: string;
+  wps?: number;
+}
+
+export interface AutoDiagnosticRow {
+  id: string;
+  category: "style" | "tag" | "voice";
+  title: string;
+  passed: boolean;
+  explanation: string;
+  transcript: string;
+  evaluatorNotes: string;
+  scoreLabel?: string;
+  ttsModel: string;
+  clips: AutoDiagnosticAudioClip[];
+}
+
