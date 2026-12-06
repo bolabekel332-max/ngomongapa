@@ -15,6 +15,8 @@ import {
 import { PRESET_VOICE_DESIGN_SPECS, VOCALIZATION_TAGS } from "../data/presets";
 import {
   evaluateDiagnosticAudio,
+  isEvaluatorBadOutputError,
+  isEvaluatorBusyError,
   runWithRateLimitRetry,
   uint8ArrayToBase64,
 } from "../services/diagnosticsClient";
@@ -68,10 +70,6 @@ function formatGenderId(gender: "male" | "female" | "neutral"): string {
   return "netral";
 }
 
-function isEvaluatorBusyError(err: unknown): boolean {
-  return err instanceof TtsApiError && err.code === "EVALUATOR_BUSY";
-}
-
 function isQuotaError(err: unknown): boolean {
   return (
     err instanceof TtsApiError &&
@@ -112,12 +110,24 @@ function buildShoutExplanation(params: {
 }): string {
   const { passed, evalRes } = params;
   const spokenExtra = evalRes.spokenInstructionWords.trim();
+  const extraNote = spokenExtra
+    ? ` Namun ada kata tambahan yang ikut terbaca ("${spokenExtra}").`
+    : "";
+
   if (passed) {
-    const extraNote = spokenExtra
-      ? ` Namun ada kata tambahan yang ikut terbaca ("${spokenExtra}").`
-      : "";
-    return `Suara kedua terdengar berteriak lantang (${evalRes.relativeLoudness} dibanding suara pertama).${extraNote}`;
+    if (evalRes.relativeLoudness === "lebih keras") {
+      return `Suara kedua terdengar berteriak lebih keras daripada audio normal (${evalRes.relativeLoudness}).${extraNote}`;
+    }
+    return `Suara kedua terdengar berteriak lantang sementara audio normal tidak berteriak (${evalRes.relativeLoudness} dibanding suara pertama).${extraNote}`;
   }
+
+  if (evalRes.isShoutingA) {
+    if (evalRes.isShoutingB) {
+      return `Audio normal sendiri sudah terdengar lantang sehingga perbandingannya kurang tegas (suara kedua terasa ${evalRes.relativeLoudness}).`;
+    }
+    return `Audio normal sendiri sudah terdengar lantang sehingga perbandingannya kurang tegas, dan suara kedua belum terdengar berteriak (${evalRes.relativeLoudness}).`;
+  }
+
   return `Suara kedua belum terdengar berteriak (kenyaringan terasa ${evalRes.relativeLoudness} dibanding suara pertama).`;
 }
 
@@ -171,8 +181,10 @@ function buildSummarySentence(
 ): string {
   const passedCount = rows.filter((r) => r.status === "passed").length;
   const failedCount = rows.filter((r) => r.status === "failed").length;
-  const unevaluatedCount = rows.filter(
-    (r) => r.status === "unevaluated"
+  const unevaluatedRows = rows.filter((r) => r.status === "unevaluated");
+  const unevaluatedCount = unevaluatedRows.length;
+  const badOutputCount = unevaluatedRows.filter(
+    (r) => r.unevaluatedReason === "bad_output"
   ).length;
   const skippedCount = rows.filter((r) => r.status === "skipped").length;
 
@@ -196,6 +208,9 @@ function buildSummarySentence(
     details.push("suara desain dilewati (butuh Tier 1)");
   } else if (options.voiceSkippedNoDesign) {
     details.push("suara desain dilewati");
+  }
+  if (badOutputCount > 0) {
+    details.push(`${badOutputCount} jawaban penilai tidak valid`);
   }
 
   const skippedSuffix =
@@ -341,6 +356,8 @@ export function AutoDiagnosticsSection({
             ? "GAGAL"
             : row.status === "skipped"
             ? "BELUM DIJALANKAN"
+            : row.unevaluatedReason === "bad_output"
+            ? "TIDAK BISA DINILAI (JAWABAN PENILAI TIDAK VALID)"
             : "TIDAK BISA DINILAI";
         const modelInfo = row.evaluatorModel
           ? `model TTS: ${row.ttsModel}, penilai: ${row.evaluatorModel}`
@@ -587,7 +604,10 @@ export function AutoDiagnosticsSection({
         };
       }
 
-      const passed = evalPair.isShoutingB === true;
+      const passed =
+        evalPair.isShoutingB === true &&
+        (evalPair.relativeLoudness === "lebih keras" ||
+          evalPair.isShoutingA === false);
       return {
         row: {
           id: rowId,
@@ -626,9 +646,34 @@ export function AutoDiagnosticsSection({
             category: "style",
             title: rowTitle,
             status: "unevaluated",
+            unevaluatedReason: "busy",
             explanation: "Penilai sedang sibuk atau kuota harian habis.",
             transcript: "-",
             evaluatorNotes: busyMessage,
+            ttsModel,
+            clips: partialClips,
+            retryPayload: {
+              kind: isWhisper ? "style-whisper" : "style-shout",
+            },
+          },
+        };
+      }
+
+      if (isEvaluatorBadOutputError(err)) {
+        const badOutputMsg =
+          err instanceof Error
+            ? err.message
+            : "Penilai tidak menghasilkan jawaban yang valid untuk tes ini. Coba ulangi.";
+        return {
+          row: {
+            id: rowId,
+            category: "style",
+            title: rowTitle,
+            status: "unevaluated",
+            unevaluatedReason: "bad_output",
+            explanation: badOutputMsg,
+            transcript: "-",
+            evaluatorNotes: badOutputMsg,
             ttsModel,
             clips: partialClips,
             retryPayload: {
@@ -744,9 +789,37 @@ export function AutoDiagnosticsSection({
             category: "tag",
             title: rowTitle,
             status: "unevaluated",
+            unevaluatedReason: "busy",
             explanation: "Penilai sedang sibuk atau kuota harian habis.",
             transcript: "-",
             evaluatorNotes: busyMessage,
+            ttsModel: clip?.model || PRIMARY_TTS_MODEL,
+            clips: clip ? [clip] : [],
+            retryPayload: {
+              kind: "tag",
+              tagId: params.tagId,
+              tagLabel: params.tagLabel,
+              modelToken: params.modelToken,
+              expectedText: params.expectedText,
+            },
+          },
+        };
+      }
+      if (isEvaluatorBadOutputError(err)) {
+        const badOutputMsg =
+          err instanceof Error
+            ? err.message
+            : "Penilai tidak menghasilkan jawaban yang valid untuk tes ini. Coba ulangi.";
+        return {
+          row: {
+            id: rowId,
+            category: "tag",
+            title: rowTitle,
+            status: "unevaluated",
+            unevaluatedReason: "bad_output",
+            explanation: badOutputMsg,
+            transcript: "-",
+            evaluatorNotes: badOutputMsg,
             ttsModel: clip?.model || PRIMARY_TTS_MODEL,
             clips: clip ? [clip] : [],
             retryPayload: {
@@ -872,9 +945,37 @@ export function AutoDiagnosticsSection({
             category: "voice",
             title: rowTitle,
             status: "unevaluated",
+            unevaluatedReason: "busy",
             explanation: "Penilai sedang sibuk atau kuota harian habis.",
             transcript: DESIGNED_VOICE_TEST_SENTENCE,
             evaluatorNotes: busyMessage,
+            ttsModel: clip?.model || PRIMARY_TTS_MODEL,
+            clips: clip ? [clip] : [],
+            retryPayload: {
+              kind: "voice",
+              actorName: params.actorName,
+              actorGender: params.actorGender,
+              voiceId: params.voiceId,
+              designDescription: params.designDescription,
+            },
+          },
+        };
+      }
+      if (isEvaluatorBadOutputError(err)) {
+        const badOutputMsg =
+          err instanceof Error
+            ? err.message
+            : "Penilai tidak menghasilkan jawaban yang valid untuk tes ini. Coba ulangi.";
+        return {
+          row: {
+            id: params.rowId,
+            category: "voice",
+            title: rowTitle,
+            status: "unevaluated",
+            unevaluatedReason: "bad_output",
+            explanation: badOutputMsg,
+            transcript: DESIGNED_VOICE_TEST_SENTENCE,
+            evaluatorNotes: badOutputMsg,
             ttsModel: clip?.model || PRIMARY_TTS_MODEL,
             clips: clip ? [clip] : [],
             retryPayload: {
@@ -1529,7 +1630,9 @@ export function AutoDiagnosticsSection({
                           <span className="inline-flex items-start gap-1.5 font-medium text-[#9CA3AF]">
                             <MinusCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#9CA3AF]" />
                             <span>
-                              Tidak bisa dinilai (penilai sedang sibuk)
+                              {row.unevaluatedReason === "bad_output"
+                                ? "Tidak bisa dinilai (jawaban penilai tidak valid)"
+                                : "Tidak bisa dinilai (penilai sedang sibuk)"}
                             </span>
                           </span>
                         ) : (

@@ -144,7 +144,9 @@ export function buildVoiceDesignDescription(params: {
   if (traits.emotionRange <= 30) parts.push("calm and restrained");
   else if (traits.emotionRange >= 70) parts.push("expressive and lively");
 
-  const lead = `A ${ageMap[age]} ${accentMap[accent]} ${genderNoun}`;
+  const ageWord = ageMap[age];
+  const article = /^[aeiou]/i.test(ageWord) ? "An" : "A";
+  const lead = `${article} ${ageWord} ${accentMap[accent]} ${genderNoun}`;
   const detail = parts.length > 0 ? `, ${parts.join(", ")}` : "";
   return `${lead}${detail}.`.slice(0, 500);
 }

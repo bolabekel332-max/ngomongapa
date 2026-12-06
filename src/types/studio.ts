@@ -238,6 +238,7 @@ export interface AutoDiagnosticRow {
   category: "style" | "tag" | "voice";
   title: string;
   status: AutoDiagnosticStatus;
+  unevaluatedReason?: "busy" | "bad_output";
   explanation: string;
   transcript: string;
   evaluatorNotes: string;

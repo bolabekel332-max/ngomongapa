@@ -1041,11 +1041,13 @@ async function startServer() {
         }
 
         const ai = getAiClient();
-        let response:
-          | Awaited<ReturnType<typeof ai.models.generateContent>>
-          | null = null;
         let usedModel: string = EVALUATOR_MODEL_ORDER[0];
-        let lastEvalErr: unknown;
+        let parsedResult: Record<string, unknown> | null = null;
+        let lastQuotaOrBusyErr: unknown = null;
+        let lastOtherErr: unknown = null;
+        let badOutputCount = 0;
+        let notFoundCount = 0;
+        let quotaOrBusyCount = 0;
 
         const requestParts =
           kind === "style" && audioBData
@@ -1080,6 +1082,7 @@ async function startServer() {
           const exhaustedTimestamp = evaluatorExhaustedUntil.get(model);
           if (exhaustedTimestamp !== undefined) {
             if (Date.now() < exhaustedTimestamp) {
+              quotaOrBusyCount++;
               continue;
             }
             evaluatorExhaustedUntil.delete(model);
@@ -1091,7 +1094,7 @@ async function startServer() {
           while (true) {
             try {
               usedModel = model;
-              response = await ai.models.generateContent({
+              const response = await ai.models.generateContent({
                 model,
                 contents: {
                   parts: requestParts,
@@ -1104,15 +1107,61 @@ async function startServer() {
                   responseSchema,
                 },
               });
-              lastEvalErr = undefined;
+
+              const rawJson = (response.text ?? "").trim();
+              if (!rawJson) {
+                throw new Error("INVALID_EVALUATE_JSON");
+              }
+
+              let candidateParsed: unknown;
+              try {
+                candidateParsed = JSON.parse(rawJson);
+              } catch {
+                throw new Error("INVALID_EVALUATE_JSON");
+              }
+
+              if (
+                !candidateParsed ||
+                typeof candidateParsed !== "object" ||
+                Array.isArray(candidateParsed) ||
+                Object.keys(candidateParsed as Record<string, unknown>)
+                  .length === 0
+              ) {
+                throw new Error("INVALID_EVALUATE_JSON");
+              }
+
+              parsedResult = candidateParsed as Record<string, unknown>;
               break;
             } catch (err) {
-              lastEvalErr = err;
+              if (
+                err instanceof Error &&
+                err.message === "INVALID_EVALUATE_JSON"
+              ) {
+                badOutputCount++;
+                console.error(
+                  `[Diagnostics Evaluate Bad Output] kind=${kind} model=${model}`
+                );
+                break;
+              }
+
               const st = extractHttpStatus(err);
               console.error(
                 `[Diagnostics Evaluate Attempt Error] kind=${kind} model=${model} transientAttempt=${transientAttempt + 1}`,
                 err
               );
+
+              if (
+                (err instanceof Error && err.message === "MISSING_API_KEY") ||
+                st === 400 ||
+                st === 403
+              ) {
+                throw err;
+              }
+
+              if (st === 404) {
+                notFoundCount++;
+                break;
+              }
 
               if (st === 429) {
                 const quotaInfo = parseEvaluatorQuotaInfo(err);
@@ -1126,6 +1175,8 @@ async function startServer() {
                     Math.max(1000, rawDelayMs)
                   );
                   evaluatorExhaustedUntil.set(model, Date.now() + boundedMs);
+                  quotaOrBusyCount++;
+                  lastQuotaOrBusyErr = err;
                   break;
                 }
                 if (!minute429Retried) {
@@ -1133,34 +1184,74 @@ async function startServer() {
                   await sleep(3000);
                   continue;
                 }
+                quotaOrBusyCount++;
+                lastQuotaOrBusyErr = err;
                 break;
               }
 
-              if ((st === 503 || st === 500) && transientAttempt < 2) {
-                const delayMs = transientAttempt === 0 ? 2000 : 5000;
-                transientAttempt++;
-                await sleep(delayMs);
-                continue;
+              if (st === 503 || st === 500) {
+                if (transientAttempt < 2) {
+                  const delayMs = transientAttempt === 0 ? 2000 : 5000;
+                  transientAttempt++;
+                  await sleep(delayMs);
+                  continue;
+                }
+                quotaOrBusyCount++;
+                lastQuotaOrBusyErr = err;
+                break;
               }
 
+              lastOtherErr = err;
               break;
             }
           }
 
-          if (response && !lastEvalErr) break;
+          if (parsedResult) break;
         }
 
-        if (!response || lastEvalErr) {
-          throw lastEvalErr || new Error("EVALUATE_AUDIO_FAILED");
+        if (!parsedResult) {
+          if (
+            quotaOrBusyCount > 0 &&
+            badOutputCount === 0 &&
+            notFoundCount === 0 &&
+            !lastOtherErr
+          ) {
+            throw lastQuotaOrBusyErr || new Error("EVALUATOR_BUSY");
+          }
+
+          if (badOutputCount > 0 && quotaOrBusyCount === 0 && !lastOtherErr) {
+            res.status(502).json({
+              code: "EVALUATOR_BAD_OUTPUT",
+              error:
+                "Penilai tidak menghasilkan jawaban yang valid untuk tes ini. Coba ulangi.",
+            });
+            return;
+          }
+
+          if (badOutputCount > 0) {
+            res.status(502).json({
+              code: "EVALUATOR_BAD_OUTPUT",
+              error:
+                "Penilai tidak menghasilkan jawaban yang valid untuk tes ini. Coba ulangi.",
+            });
+            return;
+          }
+
+          if (notFoundCount > 0 && quotaOrBusyCount === 0 && !lastOtherErr) {
+            res.status(404).json({
+              error: "Model penilai tidak ditemukan atau belum tersedia.",
+            });
+            return;
+          }
+
+          if (quotaOrBusyCount > 0 && lastQuotaOrBusyErr) {
+            throw lastQuotaOrBusyErr;
+          }
+
+          throw lastOtherErr || new Error("EVALUATE_AUDIO_FAILED");
         }
 
-        const rawJson = (response.text ?? "{}").trim();
-        let parsed: Record<string, unknown> = {};
-        try {
-          parsed = JSON.parse(rawJson) as Record<string, unknown>;
-        } catch {
-          throw new Error("INVALID_EVALUATE_JSON");
-        }
+        const parsed = parsedResult;
 
         if (kind === "style") {
           const normalizePace = (val: unknown): "lambat" | "normal" | "cepat" => {
@@ -1262,22 +1353,36 @@ async function startServer() {
           return;
         }
 
-        const now = Date.now();
-        const activeWaitMs = EVALUATOR_MODEL_ORDER.map(
-          (model) => evaluatorExhaustedUntil.get(model) ?? 0
-        )
-          .filter((until) => until > now)
-          .map((until) => until - now);
-        const retryAfterSec =
-          activeWaitMs.length > 0
-            ? Math.max(1, Math.ceil(Math.min(...activeWaitMs) / 1000))
-            : 60;
+        if (
+          errStatus === 429 ||
+          errStatus === 503 ||
+          errStatus === 500 ||
+          (err instanceof Error && err.message === "EVALUATOR_BUSY")
+        ) {
+          const now = Date.now();
+          const activeWaitMs = EVALUATOR_MODEL_ORDER.map(
+            (model) => evaluatorExhaustedUntil.get(model) ?? 0
+          )
+            .filter((until) => until > now)
+            .map((until) => until - now);
+          const retryAfterSec =
+            activeWaitMs.length > 0
+              ? Math.max(1, Math.ceil(Math.min(...activeWaitMs) / 1000))
+              : 60;
 
-        res.set("Retry-After", String(retryAfterSec));
-        res.status(503).json({
-          code: "EVALUATOR_BUSY",
-          retryAfterSec,
-          error: `Kuota harian penilai habis atau penilai sedang sibuk. Coba lagi ${formatBusyWaitText(retryAfterSec)}.`,
+          res.set("Retry-After", String(retryAfterSec));
+          res.status(503).json({
+            code: "EVALUATOR_BUSY",
+            retryAfterSec,
+            error: `Kuota harian penilai habis atau penilai sedang sibuk. Coba lagi ${formatBusyWaitText(retryAfterSec)}.`,
+          });
+          return;
+        }
+
+        const formatted = formatIndonesianError(err, "analysis");
+        res.status(formatted.status).json({
+          error: formatted.message,
+          ...(formatted.code ? { code: formatted.code } : {}),
         });
       }
     }

@@ -183,3 +183,12 @@ export async function evaluateDiagnosticAudio(
     | TagEvaluationResult
     | VoiceEvaluationResult;
 }
+
+export function isEvaluatorBusyError(err: unknown): boolean {
+  return err instanceof TtsApiError && err.code === "EVALUATOR_BUSY";
+}
+
+export function isEvaluatorBadOutputError(err: unknown): boolean {
+  return err instanceof TtsApiError && err.code === "EVALUATOR_BAD_OUTPUT";
+}
+
