@@ -155,7 +155,6 @@ const INDONESIAN_TAG_SYNONYMS: Array<[RegExp, string]> = [
   [/\[\s*(menghela\s+napas|menghela\s+nafas|hela\s+napas|hela\s+nafas|napas)\s*\]/gi, "<sigh>"],
   [/\[\s*(terisak|menangis|isak|nangis)\s*\]/gi, "<cry>"],
   [/\[\s*(berbisik|bisik)\s*\]/gi, "<whispers>"],
-  [/\[\s*(berteriak|teriak|membentak)\s*\]/gi, "<shout>"],
   [/\[\s*(batuk\s+kecil|batuk|berdeham|deham)\s*\]/gi, "<cough>"],
   [/\[\s*(jeda\s+pendek|jeda\s+singkat)\s*\]/gi, "<short pause>"],
   [/\[\s*(jeda\s+panjang|jeda\s+lama|jeda)\s*\]/gi, "<long pause>"],
@@ -168,11 +167,27 @@ const LEGACY_ENGLISH_BRACKET_TAGS: Array<[RegExp, string]> = [
   [/\[\s*crying\s*\]/gi, "<cry>"],
   [/\[\s*whispers?\s*\]/gi, "<whispers>"],
   [/\[\s*whispering\s*\]/gi, "<whispers>"],
-  [/\[\s*shouting\s*\]/gi, "<shout>"],
   [/\[\s*clears\s+throat\s*\]/gi, "<throat-clearing>"],
   [/\[\s*short\s+pause\s*\]/gi, "<short pause>"],
   [/\[\s*long\s+pause\s*\]/gi, "<long pause>"],
 ];
+
+const SHOUT_MARKER_REGEX =
+  /\[\s*(?:berteriak|teriak|membentak|shouting)\s*\]|<\s*shout\s*>/gi;
+
+export function hasShoutMarker(text: string): boolean {
+  SHOUT_MARKER_REGEX.lastIndex = 0;
+  return SHOUT_MARKER_REGEX.test(text);
+}
+
+export function stripShoutMarkers(text: string): string {
+  return text
+    .replace(SHOUT_MARKER_REGEX, " ")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/ +([,.;!?])/g, "$1")
+    .replace(/^[ \t]+|[ \t]+$/gm, "")
+    .trim();
+}
 
 export function translateIndonesianTagsToEnglish(text: string): string {
   let result = text;
@@ -257,6 +272,13 @@ export function buildDirectorPromptParts(
   translatedScript: string;
   styleText: string;
 } {
+  const rawLineText = overrideScriptText ?? line.rawText;
+  const withoutSpeakerPrefix = stripSpeakerPrefix(rawLineText, line.speakerName);
+  const hasShout = hasShoutMarker(withoutSpeakerPrefix);
+  const translatedWithShoutRemoved = stripShoutMarkers(
+    translateIndonesianTagsToEnglish(withoutSpeakerPrefix)
+  );
+
   const scenePreset = getScenePresetById(line.sceneId);
   const sceneStyle = normalizeStyleWhitespace(
     line.customStyleText || scenePreset.styleEn
@@ -266,56 +288,78 @@ export function buildDirectorPromptParts(
     line.emotionIntensity
   );
 
-  const mandatoryParts: string[] = [];
-  if (emotionStyle) mandatoryParts.push(emotionStyle);
+  const trailingMandatoryParts: string[] = [];
+  if (emotionStyle) trailingMandatoryParts.push(emotionStyle);
 
   if (actor.traits.pace <= 30) {
-    mandatoryParts.push("speaking rapidly");
+    trailingMandatoryParts.push("speaking rapidly");
   } else if (actor.traits.pace >= 70) {
-    mandatoryParts.push("speaking slowly");
+    trailingMandatoryParts.push("speaking slowly");
   }
 
   if (actor.traits.emotionRange <= 30) {
-    mandatoryParts.push("restrained delivery");
+    trailingMandatoryParts.push("restrained delivery");
   } else if (actor.traits.emotionRange >= 70) {
-    mandatoryParts.push("expressive");
+    trailingMandatoryParts.push("expressive");
   }
 
-  const mandatoryText = normalizeStyleWhitespace(mandatoryParts.join(", "));
+  const shoutPrefix = hasShout ? "shouting loudly" : "";
+  const trailingMandatory = normalizeStyleWhitespace(
+    trailingMandatoryParts.join(", ")
+  );
+  const mandatoryOnly = normalizeStyleWhitespace(
+    [shoutPrefix, trailingMandatory].filter(Boolean).join(", ")
+  );
 
   let styleText = "";
   if (!sceneStyle) {
     styleText =
-      mandatoryText.length <= MAX_STYLE_CHARS
-        ? mandatoryText
-        : truncateAtBoundary(mandatoryText, MAX_STYLE_CHARS);
-  } else if (!mandatoryText) {
+      mandatoryOnly.length <= MAX_STYLE_CHARS
+        ? mandatoryOnly
+        : truncateAtBoundary(mandatoryOnly, MAX_STYLE_CHARS);
+  } else if (!mandatoryOnly) {
     styleText = truncateAtBoundary(sceneStyle, MAX_STYLE_CHARS);
   } else {
-    const remainingBudget = MAX_STYLE_CHARS - mandatoryText.length - 2;
+    const reservedLen =
+      (shoutPrefix ? shoutPrefix.length + 2 : 0) +
+      (trailingMandatory ? trailingMandatory.length + 2 : 0);
+    const remainingBudget = MAX_STYLE_CHARS - reservedLen;
+
     if (remainingBudget <= 0) {
       styleText =
-        mandatoryText.length <= MAX_STYLE_CHARS
-          ? mandatoryText
-          : truncateAtBoundary(mandatoryText, MAX_STYLE_CHARS);
-    } else if (sceneStyle.length <= remainingBudget) {
-      styleText = `${sceneStyle}, ${mandatoryText}`;
+        mandatoryOnly.length <= MAX_STYLE_CHARS
+          ? mandatoryOnly
+          : truncateAtBoundary(mandatoryOnly, MAX_STYLE_CHARS);
     } else {
-      const trimmedScene = truncateAtBoundary(sceneStyle, remainingBudget);
-      styleText = trimmedScene
-        ? `${trimmedScene}, ${mandatoryText}`
-        : mandatoryText;
+      const trimmedScene =
+        sceneStyle.length <= remainingBudget
+          ? sceneStyle
+          : truncateAtBoundary(sceneStyle, remainingBudget);
+      styleText = [shoutPrefix, trimmedScene, trailingMandatory]
+        .filter(Boolean)
+        .join(", ");
     }
   }
 
-  const rawLineText = overrideScriptText ?? line.rawText;
-  const withoutSpeakerPrefix = stripSpeakerPrefix(rawLineText, line.speakerName);
-  const translatedScript = translateIndonesianTagsToEnglish(withoutSpeakerPrefix);
-
   return {
-    translatedScript,
+    translatedScript: translatedWithShoutRemoved,
     styleText,
   };
+}
+
+export function prepareLineChunksForTts(
+  line: DialogueLine,
+  actor: ActorProfile
+): Array<{ translatedScript: string; styleText: string }> {
+  const withoutSpeakerPrefix = stripSpeakerPrefix(line.rawText, line.speakerName);
+  const translatedWithMarkers =
+    translateIndonesianTagsToEnglish(withoutSpeakerPrefix);
+  const rawChunks = splitScriptForLimits(translatedWithMarkers);
+  const prepared = rawChunks
+    .map((rawChunk) => buildDirectorPromptParts(line, actor, rawChunk))
+    .filter((chunk) => chunk.translatedScript.length > 0);
+  if (prepared.length > 0) return prepared;
+  return [buildDirectorPromptParts(line, actor)];
 }
 
 export function normalizeSpeakerKey(name: string): string {

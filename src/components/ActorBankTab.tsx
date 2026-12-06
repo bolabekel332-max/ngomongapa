@@ -26,6 +26,7 @@ import {
   fetchCustomVoiceCount,
   fetchVoiceLibrary,
 } from "../services/voiceCloneModule";
+import { TIER_BLOCKED_MESSAGE, useTierBlocked } from "../services/tierState";
 import type {
   AccentOption,
   ActorProfile,
@@ -121,6 +122,8 @@ export function ActorBankTab({
   onRenameActor,
   onRestorePresets,
 }: ActorBankTabProps) {
+  const [tierBlocked, setTierBlocked] = useTierBlocked();
+
   // Builder State
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("Aktor Baru");
@@ -385,7 +388,7 @@ export function ActorBankTab({
   };
 
   const handleDesignVoice = async () => {
-    if (isDesigningVoice || isUpgradingPresets) return;
+    if (tierBlocked || isDesigningVoice || isUpgradingPresets) return;
     const cleanName = name.trim() || "Suara Deskripsi Baru";
     const cleanDesc = designDescription.trim();
     if (!cleanDesc) {
@@ -502,6 +505,22 @@ export function ActorBankTab({
 
   return (
     <div className="space-y-8">
+      {tierBlocked && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <span>{TIER_BLOCKED_MESSAGE}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTierBlocked(false)}
+            className="shrink-0 px-2.5 py-1 rounded-md border border-amber-400/40 bg-amber-500/15 text-[11px] font-medium text-amber-100 hover:bg-amber-500/25 whitespace-nowrap"
+          >
+            Coba cek lagi
+          </button>
+        </div>
+      )}
+
       {/* Bagian 1: Pembuat Aktor & Daftar Aktor Tersimpan */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Form Pembuat Aktor */}
@@ -826,6 +845,7 @@ export function ActorBankTab({
               <button
                 type="button"
                 disabled={
+                  tierBlocked ||
                   isDesigningVoice ||
                   isUpgradingPresets ||
                   !designDescription.trim()
@@ -883,7 +903,7 @@ export function ActorBankTab({
               {(upgradablePresetTargets.length > 0 || isUpgradingPresets) && (
                 <button
                   type="button"
-                  disabled={isUpgradingPresets || isDesigningVoice}
+                  disabled={tierBlocked || isUpgradingPresets || isDesigningVoice}
                   onClick={() => {
                     onClearPresetUpgradeSummary();
                     setShowPresetUpgradeConfirm((prev) => !prev);

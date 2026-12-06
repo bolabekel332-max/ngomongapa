@@ -27,6 +27,7 @@ import {
   replicateVoice,
   voiceCloneService,
 } from "../services/voiceCloneModule";
+import { TIER_BLOCKED_MESSAGE, useTierBlocked } from "../services/tierState";
 import type {
   AccentOption,
   ActorProfile,
@@ -107,6 +108,7 @@ export function VoiceCloneTab({
 }: VoiceCloneTabProps) {
   const status = voiceCloneService.getStatus();
   const customActors = voiceCloneService.listClonedActors(actors);
+  const [tierBlocked, setTierBlocked] = useTierBlocked();
 
   // =========================================================================
   // ALUR UTAMA: REPLIKASI SUARA ASLI (2 REKAMAN: REFERENSI + FRASA IZIN)
@@ -469,6 +471,7 @@ export function VoiceCloneTab({
   const handleSubmitReplicate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (
+      tierBlocked ||
       isReplicating ||
       activeRecTarget !== null ||
       !refAudio ||
@@ -734,10 +737,27 @@ export function VoiceCloneTab({
 
       {/* Alur Dua Rekaman Replikasi Asli */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <form
-          onSubmit={handleSubmitReplicate}
-          className="lg:col-span-7 rounded-xl border border-white/[0.08] bg-[#191C23] p-5 md:p-6 space-y-5"
-        >
+        <div className="lg:col-span-7 space-y-4">
+          {tierBlocked && (
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>{TIER_BLOCKED_MESSAGE}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTierBlocked(false)}
+                className="shrink-0 px-2.5 py-1 rounded-md border border-amber-400/40 bg-amber-500/15 text-[11px] font-medium text-amber-100 hover:bg-amber-500/25 whitespace-nowrap"
+              >
+                Coba cek lagi
+              </button>
+            </div>
+          )}
+
+          <form
+            onSubmit={handleSubmitReplicate}
+            className="rounded-xl border border-white/[0.08] bg-[#191C23] p-5 md:p-6 space-y-5"
+          >
           <div className="pb-3 border-b border-white/[0.07]">
             <h2 className="font-display text-base md:text-lg font-semibold text-[#F3F4F6]">
               Replikasi Suara Asli (Gemini)
@@ -1012,6 +1032,7 @@ export function VoiceCloneTab({
           <button
             type="submit"
             disabled={
+              tierBlocked ||
               isReplicating ||
               activeRecTarget !== null ||
               isConvertingRef ||
@@ -1036,6 +1057,7 @@ export function VoiceCloneTab({
             )}
           </button>
         </form>
+        </div>
 
         {/* Kolom Kanan: Hasil Replikasi & Daftar Suara Kustom */}
         <div className="lg:col-span-5 space-y-6">

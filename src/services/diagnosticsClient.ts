@@ -80,7 +80,8 @@ export async function runWithRateLimitRetry<T>(
 
 export async function evaluateDiagnosticAudio(params: {
   kind: "style";
-  audioBase64: string;
+  audioBase64A: string;
+  audioBase64B: string;
   expectedText: string;
   context?: string;
   signal?: AbortSignal;
@@ -99,22 +100,44 @@ export async function evaluateDiagnosticAudio(params: {
   context?: string;
   signal?: AbortSignal;
 }): Promise<VoiceEvaluationResult>;
-export async function evaluateDiagnosticAudio(params: {
-  kind: DiagnosticEvalKind;
-  audioBase64: string;
-  expectedText: string;
-  context?: string;
-  signal?: AbortSignal;
-}): Promise<StyleEvaluationResult | TagEvaluationResult | VoiceEvaluationResult> {
+export async function evaluateDiagnosticAudio(
+  params:
+    | {
+        kind: "style";
+        audioBase64A: string;
+        audioBase64B: string;
+        expectedText: string;
+        context?: string;
+        signal?: AbortSignal;
+      }
+    | {
+        kind: Exclude<DiagnosticEvalKind, "style">;
+        audioBase64: string;
+        expectedText: string;
+        context?: string;
+        signal?: AbortSignal;
+      }
+): Promise<StyleEvaluationResult | TagEvaluationResult | VoiceEvaluationResult> {
+  const payload =
+    params.kind === "style"
+      ? {
+          kind: params.kind,
+          audioBase64: params.audioBase64A,
+          audioBase64B: params.audioBase64B,
+          expectedText: params.expectedText,
+          ...(params.context ? { context: params.context } : {}),
+        }
+      : {
+          kind: params.kind,
+          audioBase64: params.audioBase64,
+          expectedText: params.expectedText,
+          ...(params.context ? { context: params.context } : {}),
+        };
+
   const response = await apiFetch("/api/diagnostics/evaluate-audio", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      kind: params.kind,
-      audioBase64: params.audioBase64,
-      expectedText: params.expectedText,
-      ...(params.context ? { context: params.context } : {}),
-    }),
+    body: JSON.stringify(payload),
     signal: params.signal,
   });
 

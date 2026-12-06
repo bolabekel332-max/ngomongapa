@@ -165,12 +165,18 @@ export interface PresetUpgradeSummary {
 export type DiagnosticEvalKind = "style" | "tag" | "voice";
 
 export interface StyleEvaluationResult {
-  transcript: string;
-  isWhispering: boolean;
-  speechPace: "lambat" | "normal" | "cepat";
+  transcriptA: string;
+  transcriptB: string;
+  isWhisperingA: boolean;
+  isWhisperingB: boolean;
+  isShoutingA: boolean;
+  isShoutingB: boolean;
+  speechPaceA: "lambat" | "normal" | "cepat";
+  speechPaceB: "lambat" | "normal" | "cepat";
+  relativeLoudness: "lebih pelan" | "sama" | "lebih keras";
   spokenInstructionWords: string;
   notes: string;
-  evaluationModel?: string;
+  evaluatorModel?: string;
 }
 
 export interface TagEvaluationResult {
@@ -178,7 +184,7 @@ export interface TagEvaluationResult {
   tagSpokenAloud: boolean;
   soundEventHeard: boolean;
   notes: string;
-  evaluationModel?: string;
+  evaluatorModel?: string;
 }
 
 export interface VoiceEvaluationResult {
@@ -187,27 +193,58 @@ export interface VoiceEvaluationResult {
   perceivedAccent: string;
   matchScore: number;
   notes: string;
-  evaluationModel?: string;
+  evaluatorModel?: string;
 }
+
+export type AutoDiagnosticStatus =
+  | "passed"
+  | "failed"
+  | "unevaluated"
+  | "skipped";
 
 export interface AutoDiagnosticAudioClip {
   label: string;
   audioUrl: string;
   durationSec: number;
   model: string;
+  wavBytes?: Uint8Array;
   wps?: number;
 }
+
+export type AutoDiagnosticRetryPayload =
+  | {
+      kind: "style-whisper";
+    }
+  | {
+      kind: "style-shout";
+    }
+  | {
+      kind: "tag";
+      tagId: string;
+      tagLabel: string;
+      modelToken: string;
+      expectedText: string;
+    }
+  | {
+      kind: "voice";
+      actorName: string;
+      actorGender: "male" | "female" | "neutral";
+      voiceId: string;
+      designDescription: string;
+    };
 
 export interface AutoDiagnosticRow {
   id: string;
   category: "style" | "tag" | "voice";
   title: string;
-  passed: boolean;
+  status: AutoDiagnosticStatus;
   explanation: string;
   transcript: string;
   evaluatorNotes: string;
   scoreLabel?: string;
   ttsModel: string;
+  evaluatorModel?: string;
   clips: AutoDiagnosticAudioClip[];
+  retryPayload?: AutoDiagnosticRetryPayload;
 }
 

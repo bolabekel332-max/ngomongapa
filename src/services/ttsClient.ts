@@ -7,9 +7,8 @@ import {
 } from "../utils/audioEngine";
 import { apiFetch } from "./apiClient";
 import {
-  buildDirectorPromptParts,
+  prepareLineChunksForTts,
   resolveSynthesisVoice,
-  splitScriptForLimits,
 } from "../utils/promptBuilder";
 
 export const PRIMARY_TTS_MODEL = "gemini-3.8-flash-tts";
@@ -155,17 +154,16 @@ export async function generateDialogueLineAudio(
   mimeType: string;
   model: string;
 }> {
-  const { translatedScript, styleText } = buildDirectorPromptParts(line, actor);
   const voice = resolveSynthesisVoice(actor);
-  const chunks = splitScriptForLimits(translatedScript);
+  const chunkPrompts = prepareLineChunksForTts(line, actor);
   const chunkResults: CachedChunkAudio[] = [];
 
-  for (let i = 0; i < chunks.length; i++) {
+  for (let i = 0; i < chunkPrompts.length; i++) {
     if (signal?.aborted) {
       throw new DOMException("Aborted", "AbortError");
     }
-    onChunkProgress?.(i + 1, chunks.length);
-    const chunkText = chunks[i];
+    onChunkProgress?.(i + 1, chunkPrompts.length);
+    const { translatedScript: chunkText, styleText } = chunkPrompts[i];
     const cacheKey = hashChunkKey(
       PRIMARY_TTS_MODEL,
       voice,
@@ -206,7 +204,7 @@ export async function generateDialogueLineAudio(
     wavBytes: combinedWav,
     audioUrl,
     durationSec,
-    chunksUsed: chunks.length,
+    chunksUsed: chunkPrompts.length,
     sampleRate: primaryRate,
     mimeType: primaryMime,
     model: usedModel,
@@ -220,10 +218,9 @@ export function clearChunkCacheForLine(
   line: DialogueLine,
   actor: ActorProfile
 ): void {
-  const { translatedScript, styleText } = buildDirectorPromptParts(line, actor);
   const voice = resolveSynthesisVoice(actor);
-  const chunks = splitScriptForLimits(translatedScript);
-  for (const chunkText of chunks) {
+  const chunkPrompts = prepareLineChunksForTts(line, actor);
+  for (const { translatedScript: chunkText, styleText } of chunkPrompts) {
     const cacheKey = hashChunkKey(
       PRIMARY_TTS_MODEL,
       voice,

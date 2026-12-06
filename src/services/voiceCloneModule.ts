@@ -9,6 +9,7 @@ import type {
   VoiceLibraryItem,
 } from "../types/studio";
 import { apiFetch } from "./apiClient";
+import { isTier1ErrorMessage, setTierBlocked } from "./tierState";
 
 export const MAX_CLONE_SAMPLE_BYTES = 4.5 * 1024 * 1024;
 export const MAX_REPLICATE_WAV_BYTES = 3 * 1024 * 1024;
@@ -65,9 +66,12 @@ async function parseJsonOrThrow<T>(
     error?: string;
   };
   if (!response.ok) {
-    throw new Error(
-      data.error || `${fallbackError} (status ${response.status}). Silakan coba lagi.`
-    );
+    const message =
+      data.error || `${fallbackError} (status ${response.status}). Silakan coba lagi.`;
+    if (isTier1ErrorMessage(message)) {
+      setTierBlocked(true);
+    }
+    throw new Error(message);
   }
   return data;
 }

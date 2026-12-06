@@ -234,12 +234,6 @@ export const VOCALIZATION_TAGS: VocalizationTagDef[] = [
     modelToken: "<whispers>",
   },
   {
-    id: "shouting",
-    labelId: "Berteriak",
-    editorToken: "[Berteriak]",
-    modelToken: "<shout>",
-  },
-  {
     id: "clears-throat",
     labelId: "Batuk kecil",
     editorToken: "[Batuk kecil]",

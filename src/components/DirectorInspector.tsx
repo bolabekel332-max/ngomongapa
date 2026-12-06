@@ -296,7 +296,17 @@ export function DirectorInspector({
               + {tag.labelId}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => onInsertVocalization(line.id, "[Berteriak]")}
+            className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-white/[0.08] bg-[#13151A] text-xs text-[#E5E7EB] hover:border-[#E5A93C]/50 hover:text-[#FDE68A] whitespace-nowrap transition-colors"
+          >
+            + Berteriak
+          </button>
         </div>
+        <p className="text-[11px] text-[#9CA3AF]">
+          Berteriak berlaku untuk seluruh kalimat di baris ini
+        </p>
         <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.07] px-3 py-2 text-[11px] text-amber-200/90 leading-relaxed">
           <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
           <span>
